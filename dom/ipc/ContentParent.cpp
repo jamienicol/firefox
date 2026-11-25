@@ -3006,11 +3006,11 @@ bool ContentParent::InitInternal(ProcessPriority aInitialPriority) {
 
   gpm->AddListener(this);
 
-  if (StaticPrefs::media_rdd_process_enabled() &&
-      StaticPrefs::media_rdd_process_eager_launch()) {
-    // Ensure the RDD process has been started.
+   if (StaticPrefs::media_rdd_process_enabled()) {
+    // Speculatively launch the RDD process so it is hopefully ready when we
+    // first begin playback.
     RDDProcessManager* rdd = RDDProcessManager::Get();
-    rdd->LaunchRDDProcess();
+    rdd->LaunchRDDProcessSpeculatively();
   }
 
   nsStyleSheetService* sheetService = nsStyleSheetService::GetInstance();

@@ -13236,13 +13236,12 @@
   value: 5000
   mirror: always
 
-# Whether the RDD process is eagerly launched on content process startup. This
-# improves latency when we first begin media playback, but at the expense of
-# slower startup and wasted memory if the process is unused.
-- name: media.rdd-process.eager-launch
+# Whether the speculative RDD process launch made when a content process is
+# created is deferred until idle after startup.
+- name: media.rdd-process.defer-speculative-launch
   type: bool
-  value: @IS_NOT_ANDROID@
-  mirror: always
+  value: @IS_ANDROID@
+  mirror: once
 
 # Specifies how many times we restart RDD process after crash till we give up.
 # After first RDD restart we disable HW acceleration on Linux.
