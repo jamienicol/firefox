@@ -10,6 +10,7 @@
 #include "mozilla/ProfilerMarkers.h"
 #include "mozilla/RemoteMediaManagerChild.h"
 #include "mozilla/RemoteMediaManagerParent.h"
+#include "mozilla/Services.h"
 #include "mozilla/StaticPrefs_media.h"
 #include "mozilla/SyncRunnable.h"  // for LaunchRDDProcess
 #include "mozilla/dom/ContentParent.h"
@@ -20,6 +21,7 @@
 #include "mozilla/layers/VideoBridgeParent.h"
 #include "nsAppRunner.h"
 #include "nsContentUtils.h"
+#include "nsIObserverService.h"
 
 namespace mozilla {
 
@@ -29,6 +31,13 @@ using namespace layers;
 static StaticAutoPtr<RDDProcessManager> sRDDSingleton;
 
 static bool sRDDProcessShutdown = false;
+
+static constexpr const char* kStartupFinishedTopic =
+    "browser-idle-startup-tasks-finished";
+// Number of seconds after which to launch the process following a speculative
+// launch request if the startup finished topic was not observed in the
+// meantime.
+static constexpr double kSpeculativeLaunchFallbackSeconds = 10.0;
 
 bool RDDProcessManager::IsShutdown() const {
   MOZ_ASSERT(NS_IsMainThread());
@@ -59,6 +68,13 @@ RDDProcessManager::RDDProcessManager()
   // forward them to the process once it is running.
   nsContentUtils::RegisterShutdownObserver(mObserver);
   Preferences::AddStrongObserver(mObserver, "");
+
+  if (StaticPrefs::media_rdd_process_defer_speculative_launch_AtStartup()) {
+    if (nsCOMPtr<nsIObserverService> obs = services::GetObserverService()) {
+      obs->AddObserver(mObserver, kStartupFinishedTopic, false);
+      mDeferringSpeculativeLaunch = true;
+    }
+  }
 }
 
 RDDProcessManager::~RDDProcessManager() {
@@ -81,6 +97,8 @@ RDDProcessManager::Observer::Observe(nsISupports* aSubject, const char* aTopic,
     mManager->OnXPCOMShutdown();
   } else if (!strcmp(aTopic, "nsPref:changed")) {
     mManager->OnPreferenceChange(aData);
+  } else if (!strcmp(aTopic, kStartupFinishedTopic)) {
+    mManager->OnStartupFinished();
   }
   return NS_OK;
 }
@@ -89,6 +107,33 @@ void RDDProcessManager::OnXPCOMShutdown() {
   MOZ_ASSERT(NS_IsMainThread());
   nsContentUtils::UnregisterShutdownObserver(mObserver);
   Preferences::RemoveObserver(mObserver, "");
+  if (mDeferringSpeculativeLaunch) {
+    if (nsCOMPtr<nsIObserverService> obs = services::GetObserverService()) {
+      obs->RemoveObserver(mObserver, kStartupFinishedTopic);
+    }
+    mDeferringSpeculativeLaunch = false;
+  }
+  if (mSpeculativeLaunchFallbackTimer) {
+    mSpeculativeLaunchFallbackTimer->Cancel();
+    mSpeculativeLaunchFallbackTimer = nullptr;
+  }
+}
+
+void RDDProcessManager::OnStartupFinished() {
+  MOZ_ASSERT(NS_IsMainThread());
+  if (!mDeferringSpeculativeLaunch) {
+    return;
+  }
+  mDeferringSpeculativeLaunch = false;
+
+  if (nsCOMPtr<nsIObserverService> obs = services::GetObserverService()) {
+    obs->RemoveObserver(mObserver, kStartupFinishedTopic);
+  }
+  if (mSpeculativeLaunchFallbackTimer) {
+    mSpeculativeLaunchFallbackTimer->Cancel();
+    mSpeculativeLaunchFallbackTimer = nullptr;
+    LaunchRDDProcess();
+  }
 }
 
 void RDDProcessManager::OnPreferenceChange(const char16_t* aData) {
@@ -207,6 +252,33 @@ RefPtr<GenericNonExclusivePromise> RDDProcessManager::LaunchRDDProcess() {
         return GenericNonExclusivePromise::CreateAndReject(aError, __func__);
       });
   return mLaunchRDDPromise;
+}
+
+void RDDProcessManager::LaunchRDDProcessSpeculatively() {
+  MOZ_ASSERT(NS_IsMainThread());
+
+  if (mSpeculativeLaunchFallbackTimer) {
+    return;
+  }
+
+  if (mDeferringSpeculativeLaunch) {
+    mSpeculativeLaunchFallbackTimer =
+        NS_NewTimerWithCallback(
+            [](nsITimer*) {
+              if (RDDProcessManager* rdd = Get()) {
+                rdd->OnStartupFinished();
+              }
+            },
+            TimeDuration::FromSeconds(kSpeculativeLaunchFallbackSeconds),
+            nsITimer::TYPE_ONE_SHOT,
+            "RDDProcessManager::SpeculativeLaunchFallback"_ns)
+            .unwrapOr(nullptr);
+    if (mSpeculativeLaunchFallbackTimer) {
+      return;
+    }
+  }
+
+  LaunchRDDProcess();
 }
 
 auto RDDProcessManager::EnsureRDDProcessAndCreateBridge(

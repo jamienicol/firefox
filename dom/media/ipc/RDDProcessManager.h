@@ -10,6 +10,7 @@
 #include "mozilla/dom/ipc/IdType.h"
 #include "mozilla/ipc/TaskFactory.h"
 #include "nsIObserver.h"
+#include "nsITimer.h"
 
 namespace mozilla {
 
@@ -34,6 +35,11 @@ class RDDProcessManager final : public RDDProcessHost::Listener {
       MozPromise<ipc::Endpoint<PRemoteMediaManagerChild>, nsresult, true>;
   // Launch a new RDD process asynchronously
   RefPtr<GenericNonExclusivePromise> LaunchRDDProcess();
+  // Speculatively launch the RDD process ahead of it being required. This may
+  // choose to launch the process immediately or wait until a more suitable
+  // time. Callers that require the process to be launched immediately should
+  // use LaunchRDDProcess().
+  void LaunchRDDProcessSpeculatively();
   // If not using a RDD process, launch a new RDD process asynchronously and
   // create a RemoteMediaManager bridge
   RefPtr<EnsureRDDPromise> EnsureRDDProcessAndCreateBridge(
@@ -78,6 +84,7 @@ class RDDProcessManager final : public RDDProcessHost::Listener {
   // Called from our xpcom-shutdown observer.
   void OnXPCOMShutdown();
   void OnPreferenceChange(const char16_t* aData);
+  void OnStartupFinished();
 
   RDDProcessManager();
 
@@ -109,6 +116,13 @@ class RDDProcessManager final : public RDDProcessHost::Listener {
   ipc::TaskFactory<RDDProcessManager> mTaskFactory;
   uint32_t mNumProcessAttempts = 0;
   uint32_t mNumUnexpectedCrashes = 0;
+
+  // Whether speculative launches are still being deferred until startup
+  // finishes.
+  bool mDeferringSpeculativeLaunch = false;
+  // Set while a speculative launch is deferred, to launch after a timeout if
+  // startup does not finish in time.
+  nsCOMPtr<nsITimer> mSpeculativeLaunchFallbackTimer;
 
   // Fields that are associated with the current RDD process.
   RefPtr<RDDProcessHost> mProcess;
