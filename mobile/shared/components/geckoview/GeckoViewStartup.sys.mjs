@@ -119,6 +119,9 @@ export class GeckoViewStartup {
   // getAppPermissions() has no in-flight deduplication of its own.
   #localNetworkPermissionPending = false;
 
+  // Set once the app has been in the foreground since Gecko started.
+  #hasBeenInForeground = false;
+
   /**
    * Asks the app to request the OS ACCESS_LOCAL_NETWORK permission, in response
    * to networking being about to connect to the local network. Fire and forget:
@@ -156,6 +159,21 @@ export class GeckoViewStartup {
         granted ? "granted" : "denied"
       );
     }
+  }
+
+  /**
+   * Ends startup crash tracking when Gecko was started in the background, e.g.
+   * to run a scheduled job. Such sessions usually never open a window, so would
+   * never reach "browser-idle-startup-tasks-finished". If the process is then
+   * killed, the next startup would be treated as following a startup crash, and
+   * the startup caches discarded.
+   */
+  #maybeEndBackgroundStartupCrashTracking() {
+    if (this.#hasBeenInForeground) {
+      return;
+    }
+    debug`Ending startup crash tracking for background start`;
+    Services.startup.trackStartupCrashEnd();
   }
 
   /* ----------  nsIObserver  ---------- */
@@ -387,6 +405,10 @@ export class GeckoViewStartup {
         );
 
         Services.obs.notifyObservers(null, "geckoview-startup-complete");
+
+        // Run after any "GeckoView:InitialForeground" event queued during
+        // startup.
+        InitLater(() => this.#maybeEndBackgroundStartupCrashTracking());
         break;
       }
       case "network:request-local-network-permission": {
@@ -424,6 +446,7 @@ export class GeckoViewStartup {
 
     switch (aEvent) {
       case "GeckoView:InitialForeground": {
+        this.#hasBeenInForeground = true;
         // ExtensionProcessCrashObserver observes this topic to determine when
         // the app goes into the foreground for the first time. This could be useful
         // when the app is initially created in the background because, in this case,
