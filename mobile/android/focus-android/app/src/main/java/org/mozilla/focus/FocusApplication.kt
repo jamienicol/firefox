@@ -29,6 +29,7 @@ import mozilla.components.ExperimentalAndroidComponentsApi
 import mozilla.components.browser.state.action.SearchAction
 import mozilla.components.browser.state.store.BrowserStore
 import mozilla.components.concept.engine.preferences.Branch
+import mozilla.components.lib.crash.CrashReporter
 import mozilla.components.support.AppServicesInitializer
 import mozilla.components.support.AppServicesInitializer.Config as AppServiceConfig
 import mozilla.components.support.base.facts.register
@@ -95,9 +96,11 @@ open class FocusApplication : Application(), Provider {
         // Read buildMetadata once at startup, so that it is in memory before anything can crash.
         components.buildMetadata
 
-        components.crashReporter.install(this)
+        CrashReporter.registerDeferredInitializer { components.crashReporter.install(this) }
 
         if (isMainProcess()) {
+            components.crashReporter.install(this)
+
             initializeNimbus()
 
             setTheme(this)
