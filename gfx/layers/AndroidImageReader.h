@@ -42,6 +42,45 @@ class AndroidImageConsumer;
 class AndroidImageReader;
 
 /**
+ * Owns the native AImageReader and counts its acquired images. Acquired
+ * images retain this core instead of the AndroidImageReader, so a reader's
+ * cached image does not keep the reader alive. Frame notifications are
+ * forwarded to the reader until it detaches.
+ */
+class AImageReaderCore final {
+ public:
+  NS_INLINE_DECL_THREADSAFE_REFCOUNTING(AImageReaderCore)
+
+  static already_AddRefed<AImageReaderCore> Create(int32_t aMaxImageCount,
+                                                   AndroidImageReader* aOwner);
+
+  AImageReader* GetAImageReader() const { return mAImageReader; }
+  ANativeWindow* GetANativeWindow() const { return mNativeWindow; }
+  int32_t AcquiredImageCount() const { return mAcquiredImageCount; }
+
+  // Stop forwarding frame notifications. The owner calls this before it is
+  // destroyed. A notification in progress completes first.
+  void DetachOwner();
+
+ private:
+  friend class AndroidImageWrapper;
+
+  AImageReaderCore(AImageReader* aAImageReader, ANativeWindow* aNativeWindow,
+                   AndroidImageReader* aOwner);
+  ~AImageReaderCore();
+
+  static void OnImageAvailable(void* aContext, AImageReader* aReader);
+
+  AImageReader* const mAImageReader;
+  // Owned by mAImageReader.
+  ANativeWindow* const mNativeWindow;
+  Atomic<int32_t> mAcquiredImageCount{0};
+
+  Mutex mOwnerMutex{"AImageReaderCore::mOwnerMutex"};
+  AndroidImageReader* mOwner MOZ_GUARDED_BY(mOwnerMutex);
+};
+
+/**
  * Common codec-side API for a compositor-owned AndroidImageReader. The base
  * class holds the output Surface and manages frame callback registration.
  * The local client forwards GPU decoder requests directly to the reader.
@@ -131,7 +170,7 @@ class AndroidImageWrapper {
  public:
   NS_INLINE_DECL_THREADSAFE_REFCOUNTING(AndroidImageWrapper);
 
-  explicit AndroidImageWrapper(AndroidImageReader* aImageReader, AImage* aImage,
+  explicit AndroidImageWrapper(AImageReaderCore* aCore, AImage* aImage,
                                AHardwareBuffer* aHardwareBuffer,
                                const gfx::IntSize aSize,
                                const gfx::SurfaceFormat aFormat,
@@ -162,7 +201,7 @@ class AndroidImageWrapper {
 
   Mutex mMutex;
 
-  const RefPtr<AndroidImageReader> mImageReader;
+  const RefPtr<AImageReaderCore> mCore;
   AImage* mImage;
   const mozilla::UniqueFileHandle mWriteFenceFd MOZ_GUARDED_BY(mMutex);
   mozilla::UniqueFileHandle mReadFenceFd MOZ_GUARDED_BY(mMutex);
@@ -193,8 +232,8 @@ class AndroidImageReader final
   void DisconnectRemote();
 
   // Stop acquiring images and drop the cached image when the decoder shuts
-  // down. Images retained by consumers keep this reader alive until they are
-  // released.
+  // down. Images retained by consumers keep the native reader alive until
+  // they are released.
   void Shutdown();
 
   // Retain the requested frame before releasing the monitor.
@@ -225,8 +264,6 @@ class AndroidImageReader final
   const GpuProcessAndroidImageReaderId mImageReaderId;
 
  protected:
-  friend class AndroidImageWrapper;
-
   enum class AcquireImageResult { Success, NoBufferAvailable, Failure };
   AcquireImageResult AcquirePendingImage() MOZ_REQUIRES(mMonitor);
 
@@ -234,10 +271,11 @@ class AndroidImageReader final
     return mShuttingDown || IsRemoteDisconnected();
   }
 
-  bool Init();
-  void ReleaseResources();
+  bool HasImageCapacity() const MOZ_REQUIRES(mMonitor) {
+    return mCore->AcquiredImageCount() < mMaxImageCount;
+  }
 
-  static void OnFrameAvailable(void* aContext, AImageReader* aReader);
+  bool Init();
 
   // Waits until the notification is received, the pending request is
   // cleared, the reader stops, or the deadline expires.
@@ -279,9 +317,7 @@ class AndroidImageReader final
   Maybe<RemoteState> mRemoteState MOZ_GUARDED_BY(mMonitor);
 
   bool mRegistered = false;
-  bool mInited MOZ_GUARDED_BY(mMonitor) = false;
-  AImageReader* mAImageReader MOZ_GUARDED_BY(mMonitor) = nullptr;
-  ANativeWindow* mNativeWindow MOZ_GUARDED_BY(mMonitor) = nullptr;
+  RefPtr<AImageReaderCore> mCore MOZ_GUARDED_BY(mMonitor);
   AndroidMediaCodecFrameId mCurrentFrameId MOZ_GUARDED_BY(mMonitor);
   RefPtr<AndroidImageWrapper> mCurrentImage MOZ_GUARDED_BY(mMonitor);
   // Identifies the outstanding frame until its buffer is acquired or the
@@ -291,8 +327,6 @@ class AndroidImageReader final
   bool mWaitingFrameAvailable MOZ_GUARDED_BY(mMonitor) = false;
   bool mIsPendingNextImage MOZ_GUARDED_BY(mMonitor) = false;
   bool mShuttingDown MOZ_GUARDED_BY(mMonitor) = false;
-
-  mozilla::Atomic<int32_t> mAcquiredImageCount{0};
 
  private:
   enum class CachePolicy {
