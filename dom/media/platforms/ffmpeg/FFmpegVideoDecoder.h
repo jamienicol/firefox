@@ -160,8 +160,13 @@ class FFmpegVideoDecoder<LIBAV_VER>
     return IsHardwareAccelerated(dummy);
   }
 
+#ifdef MOZ_WIDGET_ANDROID
+  RefPtr<FlushPromise> FlushForReason(FlushReason aReason) override;
+#endif
+
  private:
   RefPtr<FlushPromise> ProcessFlush() override;
+  RefPtr<FlushPromise> ProcessFlushWithReason(FlushReason aReason);
 #if LIBAVCODEC_VERSION_MAJOR >= 58
   // Creates the image for mFrame with the current decoding backend.
   MediaResult CreateImageForFrame(int64_t aOffset, int64_t aPts,

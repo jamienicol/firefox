@@ -83,7 +83,8 @@ class AImageReaderCore final {
 
 /**
  * Common codec-side API for a compositor-owned AndroidImageReader. The base
- * class holds the output Surface and manages frame callback registration.
+ * class holds the output Surface, manages frame callback registration, and
+ * tracks the frame selected for display.
  * The local client forwards GPU decoder requests directly to the reader.
  * The remote client forwards RDD decoder requests through SurfaceAllocator.
  * Image acquisition and readback run in the compositor process.
@@ -94,7 +95,13 @@ class AndroidImageReaderClient {
   static already_AddRefed<AndroidImageReaderClient> Create();
   virtual bool IsValid() const;
   java::sdk::Surface::LocalRef GetSurface() const;
-  void MaybeRenderFirstFrame(AndroidMediaCodecFrameId aFrameId);
+  // Record the frame selected for display and request the reader's first
+  // image.
+  void OnFrameSelected(AndroidMediaCodecFrameId aFrameId);
+  // Render the selected frame to the reader's Surface if its codec buffer has
+  // not been released yet. Call before a flush releases the codec buffers so
+  // the reader can still acquire the frame afterwards.
+  void RenderSelectedFrame();
   void DiscardFrames();
 
   // Retire the producer when the decoder shuts down: stop the local reader's
@@ -119,12 +126,19 @@ class AndroidImageReaderClient {
  private:
   virtual void RenderFirstFrame(AndroidMediaCodecFrameId aFrameId) = 0;
   const java::sdk::Surface::GlobalRef mOutputSurface;
+  Mutex mSelectionMutex{"AndroidImageReaderClient::mSelectionMutex"};
+  // Rejects delayed OnSetCurrent notifications for frames from before a
+  // flush.
+  AndroidMediaCodecFrameId mDiscardedThrough MOZ_GUARDED_BY(mSelectionMutex);
+  Maybe<AndroidMediaCodecFrameId> mSelectedFrameId
+      MOZ_GUARDED_BY(mSelectionMutex);
 };
 
 /**
  * Identifies a decoded frame and retains its codec-side ImageReader client.
- * OnSetCurrent requests the reader's first image. Destruction asks the client
- * to release the codec buffer without rendering if its callback is unconsumed.
+ * OnSetCurrent selects the frame and requests the reader's first image.
+ * Destruction asks the client to release the codec buffer without rendering
+ * if its callback is unconsumed.
  */
 class AndroidImageReaderImage final : public Image {
  public:

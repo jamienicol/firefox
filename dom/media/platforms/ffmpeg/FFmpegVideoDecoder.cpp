@@ -2553,8 +2553,22 @@ MediaResult FFmpegVideoDecoder<LIBAV_VER>::CreateImageV4L2(
 }
 #endif
 
+#ifdef MOZ_WIDGET_ANDROID
+RefPtr<MediaDataDecoder::FlushPromise>
+FFmpegVideoDecoder<LIBAV_VER>::FlushForReason(FlushReason aReason) {
+  return InvokeAsync(mTaskQueue, __func__, [self = RefPtr{this}, aReason] {
+    return self->ProcessFlushWithReason(aReason);
+  });
+}
+#endif
+
 RefPtr<MediaDataDecoder::FlushPromise>
 FFmpegVideoDecoder<LIBAV_VER>::ProcessFlush() {
+  return ProcessFlushWithReason(FlushReason::Normal);
+}
+
+RefPtr<MediaDataDecoder::FlushPromise> FFmpegVideoDecoder<
+    LIBAV_VER>::ProcessFlushWithReason([[maybe_unused]] FlushReason aReason) {
   FFMPEG_LOG("ProcessFlush()");
   MOZ_ASSERT(mTaskQueue->IsOnCurrentThread());
 #if LIBAVCODEC_VERSION_MAJOR >= 58
@@ -2572,6 +2586,15 @@ FFmpegVideoDecoder<LIBAV_VER>::ProcessFlush() {
   }
 #endif
 #ifdef MOZ_WIDGET_ANDROID
+  if (aReason == FlushReason::Dormancy && mAndroidImageReaderClient) {
+    FFMPEG_LOG("Render the selected frame before the dormancy flush");
+    // Releasing a frame would otherwise queue a drain, which the flush
+    // cancels anyway.
+    mShouldResumeDrain = false;
+    // Dormancy shuts the decoder down after this flush. Rendering the frame
+    // selected for display lets the reader keep showing it.
+    mAndroidImageReaderClient->RenderSelectedFrame();
+  }
   ReleaseFramesMediaCodec();
 #endif
   mSeekTarget.reset();
