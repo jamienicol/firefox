@@ -97,8 +97,9 @@ class AndroidImageReaderClient {
   void MaybeRenderFirstFrame(AndroidMediaCodecFrameId aFrameId);
   void DiscardFrames();
 
-  // Stop the local reader or dispose the remote Surface allocation to drop
-  // the reader's cached image. Consumers may still hold acquired images.
+  // Retire the producer when the decoder shuts down: stop the local reader's
+  // requests, or release the remote Surface allocation. The reader keeps its
+  // cached image for as long as display users hold the reader.
   virtual void Shutdown() = 0;
 
   void RegisterFrame(
@@ -232,9 +233,9 @@ class AndroidImageReader final
   void NotifyRemoteFrameReleaseFailed(AndroidMediaCodecFrameId aFrameId);
   void DisconnectRemote();
 
-  // Stop acquiring images and drop the cached image when the decoder shuts
-  // down. Images retained by consumers keep the native reader alive until
-  // they are released.
+  // Stop requesting frames when the decoder shuts down. Frames the producer
+  // already announced can still be acquired, and the cached image stays
+  // available while display users hold this reader.
   void Shutdown();
 
   // Retain the requested frame before releasing the monitor.

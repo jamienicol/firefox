@@ -301,7 +301,7 @@ class NativeImageReaderAllocator final
     }
   }
 
-  static void DisposeImageReaderSurface(int64_t aHandle) {
+  static void DisposeImageReaderSurface(int64_t aHandle, bool aGraceful) {
     RefPtr<AndroidImageReader> reader;
     {
       auto readers = sRemoteReaders.Lock();
@@ -312,7 +312,13 @@ class NativeImageReaderAllocator final
       reader = std::move(it->second);
       readers->mReaders.erase(it);
     }
-    reader->DisconnectRemote();
+    // A released allocation keeps the cached frame for display users. Losing
+    // the RDD connection drops it.
+    if (aGraceful) {
+      reader->Shutdown();
+    } else {
+      reader->DisconnectRemote();
+    }
   }
 
  private:
@@ -916,15 +922,11 @@ AndroidImageReader::~AndroidImageReader() {
 }
 
 void AndroidImageReader::Shutdown() {
-  RefPtr<AndroidImageWrapper> image;
-  {
-    MonitorAutoLock lock(mMonitor);
-    mShuttingDown = true;
-    image.swap(mCurrentImage);
-    mMonitor.NotifyAll();
-  }
-  // Release the cached image outside the monitor, since its destructor may
-  // call AImage_delete() or AImage_deleteAsync().
+  MonitorAutoLock lock(mMonitor);
+  mShuttingDown = true;
+  // The producer will not render a request it has not handled yet.
+  mRequestedFrameId.reset();
+  mMonitor.NotifyAll();
 }
 
 bool AndroidImageReader::Init() {
@@ -1029,7 +1031,7 @@ RefPtr<AndroidImageWrapper> AndroidImageReader::AcquireImage(
     AndroidMediaCodecFrameId aFrameId) {
   MonitorAutoLock lock(mMonitor);
   DoUpdateTexImage(lock, aFrameId, CachePolicy::EvictOnFull);
-  if (IsStopped() || mCurrentFrameId != aFrameId) {
+  if (IsRemoteDisconnected() || mCurrentFrameId != aFrameId) {
     return nullptr;
   }
   return mCurrentImage;
@@ -1044,7 +1046,7 @@ RefPtr<AndroidImageWrapper> AndroidImageReader::AcquireImageForCanvas(
   // Retain the cached image in case it is cleared while waiting.
   fallback = mCurrentImage;
   DoUpdateTexImage(lock, aFrameId, CachePolicy::PreserveOnFull);
-  if (IsStopped()) {
+  if (IsRemoteDisconnected()) {
     return nullptr;
   }
   return mCurrentImage ? mCurrentImage : fallback;
@@ -1064,7 +1066,7 @@ bool AndroidImageReader::DoUpdateTexImage(const MonitorAutoLock& aProofOfLock,
                                           CachePolicy aCachePolicy) {
   MOZ_ASSERT(mCore->AcquiredImageCount() <= mMaxImageCount);
 
-  if (IsStopped() || mCurrentFrameId == aFrameId) {
+  if (IsRemoteDisconnected() || mCurrentFrameId == aFrameId) {
     return false;
   }
 
@@ -1073,7 +1075,7 @@ bool AndroidImageReader::DoUpdateTexImage(const MonitorAutoLock& aProofOfLock,
   if (mIsPendingNextImage) {
     const TimeStamp deadline =
         TimeStamp::Now() + TimeDuration::FromMilliseconds(20);
-    while (mIsPendingNextImage && !IsStopped()) {
+    while (mIsPendingNextImage && !IsRemoteDisconnected()) {
       const TimeDuration remaining = deadline - TimeStamp::Now();
       if (remaining <= TimeDuration()) {
         gfxCriticalNoteOnce << "Pending next image wait timeout";
@@ -1082,7 +1084,7 @@ bool AndroidImageReader::DoUpdateTexImage(const MonitorAutoLock& aProofOfLock,
       mMonitor.Wait(remaining);
     }
   }
-  if (IsStopped()) {
+  if (IsRemoteDisconnected()) {
     return false;
   }
   MOZ_ASSERT(!mIsPendingNextImage);
@@ -1124,6 +1126,10 @@ bool AndroidImageReader::DoUpdateTexImage(const MonitorAutoLock& aProofOfLock,
   while (mCurrentFrameId != aFrameId) {
     if (mRenderedFrames.empty()) {
       if (mRequestedFrameId.isNothing()) {
+        // After decoder shutdown, only frames already announced remain.
+        if (mShuttingDown) {
+          return acquiredAnyImage;
+        }
         if (aCachePolicy == CachePolicy::PreserveOnFull &&
             !HasImageCapacity()) {
           return acquiredAnyImage;
@@ -1136,7 +1142,7 @@ bool AndroidImageReader::DoUpdateTexImage(const MonitorAutoLock& aProofOfLock,
                                                        /* aRender */ true);
         // Releasing the codec buffer drops the monitor. A local release
         // announces the rendered frame before it returns.
-        if (IsStopped()) {
+        if (IsRemoteDisconnected()) {
           return false;
         }
         if (!released && IsRequestedFrame(aFrameId)) {
@@ -1147,7 +1153,7 @@ bool AndroidImageReader::DoUpdateTexImage(const MonitorAutoLock& aProofOfLock,
 
       // RDD announces a rendered frame through Binder after the release.
       WaitForRenderedFrame(notificationDeadline);
-      if (IsStopped()) {
+      if (IsRemoteDisconnected()) {
         return false;
       }
       if (mRenderedFrames.empty()) {
@@ -1165,7 +1171,7 @@ bool AndroidImageReader::DoUpdateTexImage(const MonitorAutoLock& aProofOfLock,
     const bool hasCapacity = ensureCapacity();
     // Evicting the cached image can drop the monitor and let Binder callbacks
     // disconnect the reader.
-    if (IsStopped()) {
+    if (IsRemoteDisconnected()) {
       return false;
     }
     if (!hasCapacity || mRenderedFrames.empty()) {
@@ -1183,7 +1189,7 @@ bool AndroidImageReader::DoUpdateTexImage(const MonitorAutoLock& aProofOfLock,
       if (WaitForFrameAvailable(frameAvailableCount, notificationDeadline)) {
         continue;
       }
-      if (IsStopped()) {
+      if (IsRemoteDisconnected()) {
         return false;
       }
       if (mRemoteState.isSome() && HandleRemoteFrameNoBuffer()) {
@@ -1211,7 +1217,7 @@ void AndroidImageReader::WaitForRenderedFrame(TimeStamp aDeadline) {
 bool AndroidImageReader::WaitForFrameAvailable(uint64_t aFrameAvailableCount,
                                                TimeStamp aDeadline) {
   while (mFrameAvailableCount == aFrameAvailableCount) {
-    if (IsStopped()) {
+    if (IsRemoteDisconnected()) {
       return false;
     }
     const TimeDuration remaining = aDeadline - TimeStamp::Now();
@@ -1221,7 +1227,7 @@ bool AndroidImageReader::WaitForFrameAvailable(uint64_t aFrameAvailableCount,
     }
     mMonitor.Wait(remaining);
   }
-  return !IsStopped();
+  return !IsRemoteDisconnected();
 }
 
 static Maybe<gfx::IntRect> GetImageCropRect(AImage* aImage,
@@ -1239,7 +1245,7 @@ static Maybe<gfx::IntRect> GetImageCropRect(AImage* aImage,
 
 AndroidImageReader::AcquireImageResult
 AndroidImageReader::AcquireRenderedImage() {
-  if (IsStopped()) {
+  if (IsRemoteDisconnected()) {
     return AcquireImageResult::Failure;
   }
   MOZ_ASSERT(!mRenderedFrames.empty());
