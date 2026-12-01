@@ -105,6 +105,28 @@ using FrameCallbackMap =
 using ReaderFrameMap = std::unordered_map<uint64_t, FrameCallbackMap>;
 MOZ_RUNINIT static StaticDataMutex<ReaderFrameMap> sReaderFrames(
     "ImageReaderClientFrames");
+// Held across each rendering release and its announcement, so announcements
+// reach a reader in the order its Surface receives the buffers.
+static StaticMutex sFrameRenderMutex;
+
+// Tell the compositor-side reader that a frame's buffer was queued to its
+// Surface. Remote announcements are oneway Binder calls, which the
+// compositor receives in the order they are sent.
+static void NotifyFrameRendered(uint64_t aReaderId, uint64_t aFrameId) {
+  const AndroidMediaCodecFrameId frameId{aFrameId};
+  if (aReaderId & GpuProcessAndroidImageReaderId::kRemoteIdBit) {
+    java::SurfaceAllocator::NotifyImageReaderFrameRendered(
+        int64_t(aReaderId & ~GpuProcessAndroidImageReaderId::kRemoteIdBit),
+        int64_t(aReaderId), int64_t(aFrameId));
+    return;
+  }
+  auto map = GpuProcessAndroidImageReaderMap::Get();
+  if (RefPtr<AndroidImageReader> reader =
+          map ? map->GetImageReader(GpuProcessAndroidImageReaderId{aReaderId})
+              : nullptr) {
+    reader->NotifyFrameRendered(frameId);
+  }
+}
 
 /**
  * Owns codec-side frame callbacks for each ImageReader client. Release consumes
@@ -166,7 +188,15 @@ class ImageReaderFrameRegistry final {
       callback = std::move(frame->second);
       reader->second.erase(frame);
     }
-    return (*callback)(aRender);
+    if (!aRender) {
+      return (*callback)(false);
+    }
+    StaticMutexAutoLock lock(sFrameRenderMutex);
+    if (!(*callback)(true)) {
+      return false;
+    }
+    NotifyFrameRendered(aReaderId, aFrameId);
+    return true;
   }
 
   static void DiscardFrames(uint64_t aReaderId) {
@@ -261,6 +291,13 @@ class NativeImageReaderAllocator final
     if (RefPtr<AndroidImageReader> reader = GetReader(aHandle)) {
       reader->NotifyRemoteFrameReleaseFailed(
           AndroidMediaCodecFrameId{uint64_t(aFrameId)});
+    }
+  }
+
+  static void NotifyImageReaderFrameRenderedNative(int64_t aHandle,
+                                                   int64_t aFrameId) {
+    if (RefPtr<AndroidImageReader> reader = GetReader(aHandle)) {
+      reader->NotifyFrameRendered(AndroidMediaCodecFrameId{uint64_t(aFrameId)});
     }
   }
 
@@ -440,20 +477,50 @@ void AndroidImageReader::InitRemote(int64_t aHandle) {
   mRemoteState.emplace(aHandle);
 }
 
-void AndroidImageReader::ClearPendingFrame() {
-  mPendingFrameId.reset();
-  mWaitingFrameAvailable = false;
+void AndroidImageReader::ClearOutstandingFrames() {
+  mRequestedFrameId.reset();
+  mRenderedFrames.clear();
+}
+
+Maybe<AndroidMediaCodecFrameId> AndroidImageReader::OldestOutstandingFrame()
+    const {
+  if (!mRenderedFrames.empty()) {
+    return Some(mRenderedFrames.front());
+  }
+  return mRequestedFrameId;
+}
+
+bool AndroidImageReader::IsOldestOutstandingFrame(
+    AndroidMediaCodecFrameId aFrameId) const {
+  const auto oldest = OldestOutstandingFrame();
+  return oldest && *oldest == aFrameId;
+}
+
+void AndroidImageReader::NotifyFrameRendered(
+    AndroidMediaCodecFrameId aFrameId) {
+  MonitorAutoLock lock(mMonitor);
+  if (IsRemoteDisconnected()) {
+    return;
+  }
+  if (mRemoteState.isSome() && OldestOutstandingFrame().isNothing()) {
+    StartRemoteFrameRequest();
+  }
+  mRenderedFrames.push_back(aFrameId);
+  if (IsRequestedFrame(aFrameId)) {
+    mRequestedFrameId.reset();
+  }
+  mMonitor.NotifyAll();
 }
 
 void AndroidImageReader::NotifyRemoteFrameReleaseFailed(
     AndroidMediaCodecFrameId aFrameId) {
   MonitorAutoLock lock(mMonitor);
-  // A failure notification can arrive after the pending request has changed.
-  // Clear the request and wake waiters only if the frame ID still matches.
-  if (!IsPendingFrame(aFrameId)) {
+  // A failure notification can arrive after the request has changed. Clear
+  // the request and wake waiters only if the frame ID still matches.
+  if (!IsRequestedFrame(aFrameId)) {
     return;
   }
-  ClearPendingFrame();
+  mRequestedFrameId.reset();
   mMonitor.NotifyAll();
 }
 
@@ -469,14 +536,14 @@ void AndroidImageReader::DisconnectRemote() {
 RefPtr<AndroidImageWrapper> AndroidImageReader::DisconnectRemoteLocked() {
   MOZ_ASSERT(mRemoteState.isSome());
   mRemoteState->mDisconnected = true;
-  ClearPendingFrame();
+  ClearOutstandingFrames();
   mMonitor.NotifyAll();
   return std::move(mCurrentImage);
 }
 
 void AndroidImageReader::ExpireRemoteFrame() {
-  // Disconnect the reader so a late image cannot be mistaken for a later
-  // frame. Images carry no frame ID.
+  // Images carry no frame ID. If an outstanding frame never arrives, later
+  // images would be paired with the wrong frame IDs, so disconnect instead.
   gfxCriticalNoteOnce << "Remote ImageReader frame timed out";
   RefPtr<AndroidImageWrapper> image = DisconnectRemoteLocked();
   MonitorAutoUnlock unlock(mMonitor);
@@ -521,7 +588,7 @@ void AndroidImageReader::ScheduleRemoteFrameTimeout() {
       NS_NewRunnableFunction(
           "AndroidImageReader::OnRemoteFrameTimeout",
           [weakReader = ThreadSafeWeakPtr<AndroidImageReader>(this),
-           frameId = mPendingFrameId.value(),
+           frameId = OldestOutstandingFrame().value(),
            deadline = mRemoteState->mFrameDeadline] {
             if (auto reader =
                     static_cast<RefPtr<AndroidImageReader>>(weakReader)) {
@@ -536,7 +603,8 @@ void AndroidImageReader::OnRemoteFrameTimeout(AndroidMediaCodecFrameId aFrameId,
   MonitorAutoLock lock(mMonitor);
   // Delayed tasks can outlive the request that scheduled them. Check both
   // the frame ID and the deadline to match the original request.
-  if (mRemoteState.isNothing() || IsStopped() || !IsPendingFrame(aFrameId) ||
+  if (mRemoteState.isNothing() || IsStopped() ||
+      !IsOldestOutstandingFrame(aFrameId) ||
       mRemoteState->mFrameDeadline != aDeadline) {
     return;
   }
@@ -544,10 +612,15 @@ void AndroidImageReader::OnRemoteFrameTimeout(AndroidMediaCodecFrameId aFrameId,
   if (mIsPendingNextImage) {
     return;
   }
+  // A request that RDD never rendered or reported cannot be satisfied.
+  if (mRenderedFrames.empty()) {
+    ExpireRemoteFrame();
+    return;
+  }
   // Try acquiring once more before expiring the reader. An acquired image
-  // consumes the pending frame even if import fails, so expire only when
-  // the queue has no buffer available.
-  if (AcquirePendingImage() == AcquireImageResult::NoBufferAvailable) {
+  // consumes its frame even if import fails, so expire only when the queue
+  // has no buffer available.
+  if (AcquireRenderedImage() == AcquireImageResult::NoBufferAvailable) {
     ExpireRemoteFrame();
   }
 }
@@ -946,9 +1019,9 @@ void AndroidImageReader::NotifyFrameAvailable() {
   if (IsRemoteDisconnected()) {
     return;
   }
-  // The notification wakes the waiter. Acquisition uses the pending frame
-  // ID to associate the buffer with the codec frame.
-  mWaitingFrameAvailable = false;
+  // Wake a waiter. Acquisition pairs the buffer with the oldest rendered
+  // frame ID.
+  ++mFrameAvailableCount;
   mMonitor.NotifyAll();
 }
 
@@ -1049,69 +1122,70 @@ bool AndroidImageReader::DoUpdateTexImage(const MonitorAutoLock& aProofOfLock,
   };
 
   while (mCurrentFrameId != aFrameId) {
-    if (mPendingFrameId.isNothing()) {
-      if (aCachePolicy == CachePolicy::PreserveOnFull &&
-          !HasImageCapacity()) {
-        return acquiredAnyImage;
+    if (mRenderedFrames.empty()) {
+      if (mRequestedFrameId.isNothing()) {
+        if (aCachePolicy == CachePolicy::PreserveOnFull &&
+            !HasImageCapacity()) {
+          return acquiredAnyImage;
+        }
+        mRequestedFrameId = Some(aFrameId);
+        if (mRemoteState.isSome()) {
+          StartRemoteFrameRequest();
+        }
+        const bool released = MaybeReleaseFrameToCodec(aProofOfLock, aFrameId,
+                                                       /* aRender */ true);
+        // Releasing the codec buffer drops the monitor. A local release
+        // announces the rendered frame before it returns.
+        if (IsStopped()) {
+          return false;
+        }
+        if (!released && IsRequestedFrame(aFrameId)) {
+          mRequestedFrameId.reset();
+          return acquiredAnyImage;
+        }
       }
-      MOZ_ASSERT(!mWaitingFrameAvailable);
-      mPendingFrameId = Some(aFrameId);
-      mWaitingFrameAvailable = true;
-      if (mRemoteState.isSome()) {
-        StartRemoteFrameRequest();
-      }
-      const bool released = MaybeReleaseFrameToCodec(aProofOfLock, aFrameId,
-                                                     /* aRender */ true);
-      // Releasing the codec buffer drops the monitor. Recheck whether the
-      // reader stopped and whether the same frame is still pending before
-      // handling the release result.
+
+      // RDD announces a rendered frame through Binder after the release.
+      WaitForRenderedFrame(notificationDeadline);
       if (IsStopped()) {
         return false;
       }
-      if (!IsPendingFrame(aFrameId)) {
+      if (mRenderedFrames.empty()) {
+        // The release failed, or its announcement has not arrived yet.
+        if (mRemoteState.isSome() && mRequestedFrameId.isSome() &&
+            HandleRemoteFrameNoBuffer()) {
+          return false;
+        }
         return acquiredAnyImage;
       }
-      if (!released) {
-        ClearPendingFrame();
-        return acquiredAnyImage;
-      }
     }
 
-    WaitForFrameNotification(notificationDeadline);
-
-    // The wait releases the monitor. Recheck whether the reader stopped or
-    // the pending request was cleared before acquiring an image.
-    if (IsStopped()) {
-      return false;
-    }
-
-    if (mPendingFrameId.isNothing()) {
-      // RDD reported that the codec did not release the pending frame.
-      return acquiredAnyImage;
-    }
-
-    // OnFrameAvailable does not carry a frame ID. Consume the outstanding
+    // OnFrameAvailable does not carry a frame ID. Consume the oldest rendered
     // frame before releasing another, even when aFrameId has since changed.
     const bool hasCapacity = ensureCapacity();
     // Evicting the cached image can drop the monitor and let Binder callbacks
-    // clear the request or disconnect the reader.
+    // disconnect the reader.
     if (IsStopped()) {
       return false;
     }
-    if (!hasCapacity || mPendingFrameId.isNothing()) {
+    if (!hasCapacity || mRenderedFrames.empty()) {
       return acquiredAnyImage;
     }
-    const auto result = AcquirePendingImage();
+    const uint64_t frameAvailableCount = mFrameAvailableCount;
+    const auto result = AcquireRenderedImage();
     if (result == AcquireImageResult::Success) {
       acquiredAnyImage = true;
       continue;
     }
 
     if (result == AcquireImageResult::NoBufferAvailable) {
-      // A delayed callback can clear the wait flag for a newer request.
-      // Re-arm the wait for the next acquisition attempt and keep the pending
-      // frame ID and remote deadline.
-      mWaitingFrameAvailable = true;
+      // The buffer can reach the Surface after its announcement.
+      if (WaitForFrameAvailable(frameAvailableCount, notificationDeadline)) {
+        continue;
+      }
+      if (IsStopped()) {
+        return false;
+      }
       if (mRemoteState.isSome() && HandleRemoteFrameNoBuffer()) {
         return false;
       }
@@ -1122,17 +1196,32 @@ bool AndroidImageReader::DoUpdateTexImage(const MonitorAutoLock& aProofOfLock,
   return acquiredAnyImage;
 }
 
-void AndroidImageReader::WaitForFrameNotification(TimeStamp aDeadline) {
-  while (mWaitingFrameAvailable && !IsStopped()) {
+void AndroidImageReader::WaitForRenderedFrame(TimeStamp aDeadline) {
+  while (mRenderedFrames.empty() && mRequestedFrameId.isSome() &&
+         !IsStopped()) {
     const TimeDuration remaining = aDeadline - TimeStamp::Now();
     if (remaining <= TimeDuration()) {
-      gfxCriticalNoteOnce << "UpdateTexImage wait timeout";
-      // The caller still tries to acquire the image in case it was queued
-      // before the notification arrived.
+      gfxCriticalNoteOnce << "ImageReader rendered frame wait timeout";
       return;
     }
     mMonitor.Wait(remaining);
   }
+}
+
+bool AndroidImageReader::WaitForFrameAvailable(uint64_t aFrameAvailableCount,
+                                               TimeStamp aDeadline) {
+  while (mFrameAvailableCount == aFrameAvailableCount) {
+    if (IsStopped()) {
+      return false;
+    }
+    const TimeDuration remaining = aDeadline - TimeStamp::Now();
+    if (remaining <= TimeDuration()) {
+      gfxCriticalNoteOnce << "UpdateTexImage wait timeout";
+      return false;
+    }
+    mMonitor.Wait(remaining);
+  }
+  return !IsStopped();
 }
 
 static Maybe<gfx::IntRect> GetImageCropRect(AImage* aImage,
@@ -1149,11 +1238,11 @@ static Maybe<gfx::IntRect> GetImageCropRect(AImage* aImage,
 }
 
 AndroidImageReader::AcquireImageResult
-AndroidImageReader::AcquirePendingImage() {
+AndroidImageReader::AcquireRenderedImage() {
   if (IsStopped()) {
     return AcquireImageResult::Failure;
   }
-  MOZ_ASSERT(mPendingFrameId.isSome());
+  MOZ_ASSERT(!mRenderedFrames.empty());
   // Acquisition is also allowed before OnFrameAvailable after a timeout.
 
   AImage* image = nullptr;
@@ -1186,8 +1275,8 @@ AndroidImageReader::AcquirePendingImage() {
   }
 
   // This buffer has been consumed even if importing it subsequently fails.
-  const AndroidMediaCodecFrameId frameId = mPendingFrameId.value();
-  ClearPendingFrame();
+  const AndroidMediaCodecFrameId frameId = mRenderedFrames.front();
+  mRenderedFrames.pop_front();
 
   AHardwareBuffer* nativeBuffer = nullptr;
   media_status_t result = AImage_getHardwareBuffer(image, &nativeBuffer);

@@ -7,6 +7,7 @@
 #ifndef MOZILLA_LAYERS_AndroidImageReader
 #define MOZILLA_LAYERS_AndroidImageReader
 
+#include <deque>
 #include <unordered_map>
 
 #include "GLImages.h"
@@ -258,6 +259,11 @@ class AndroidImageReader final
 
   void NotifyFrameAvailable();
 
+  // The producer announces each frame after queuing its buffer to this
+  // reader's Surface, in queue order. Acquired images are paired with the
+  // oldest announced frame.
+  void NotifyFrameRendered(AndroidMediaCodecFrameId aFrameId);
+
   // Allow WebRender and Remote Canvas to hold different acquired images at
   // the same time.
   const int32_t mMaxImageCount = 2;
@@ -265,7 +271,8 @@ class AndroidImageReader final
 
  protected:
   enum class AcquireImageResult { Success, NoBufferAvailable, Failure };
-  AcquireImageResult AcquirePendingImage() MOZ_REQUIRES(mMonitor);
+  // Acquire the next image and pair it with the oldest rendered frame.
+  AcquireImageResult AcquireRenderedImage() MOZ_REQUIRES(mMonitor);
 
   bool IsStopped() const MOZ_REQUIRES(mMonitor) {
     return mShuttingDown || IsRemoteDisconnected();
@@ -277,14 +284,23 @@ class AndroidImageReader final
 
   bool Init();
 
-  // Waits until the notification is received, the pending request is
-  // cleared, the reader stops, or the deadline expires.
-  void WaitForFrameNotification(TimeStamp aDeadline) MOZ_REQUIRES(mMonitor);
-  bool IsPendingFrame(AndroidMediaCodecFrameId aFrameId) const
+  // Waits until a rendered frame is announced, the request is cleared, the
+  // reader stops, or the deadline expires.
+  void WaitForRenderedFrame(TimeStamp aDeadline) MOZ_REQUIRES(mMonitor);
+  // Returns true if a frame-available notification arrived after
+  // aFrameAvailableCount was read and the reader has not stopped.
+  bool WaitForFrameAvailable(uint64_t aFrameAvailableCount, TimeStamp aDeadline)
+      MOZ_REQUIRES(mMonitor);
+  bool IsRequestedFrame(AndroidMediaCodecFrameId aFrameId) const
       MOZ_REQUIRES(mMonitor) {
-    return mPendingFrameId.isSome() && mPendingFrameId.value() == aFrameId;
+    return mRequestedFrameId.isSome() && mRequestedFrameId.value() == aFrameId;
   }
-  void ClearPendingFrame() MOZ_REQUIRES(mMonitor);
+  // The oldest rendered frame, or else the requested frame.
+  Maybe<AndroidMediaCodecFrameId> OldestOutstandingFrame() const
+      MOZ_REQUIRES(mMonitor);
+  bool IsOldestOutstandingFrame(AndroidMediaCodecFrameId aFrameId) const
+      MOZ_REQUIRES(mMonitor);
+  void ClearOutstandingFrames() MOZ_REQUIRES(mMonitor);
   bool IsRemoteDisconnected() const MOZ_REQUIRES(mMonitor) {
     return mRemoteState.isSome() && mRemoteState->mDisconnected;
   }
@@ -320,11 +336,12 @@ class AndroidImageReader final
   RefPtr<AImageReaderCore> mCore MOZ_GUARDED_BY(mMonitor);
   AndroidMediaCodecFrameId mCurrentFrameId MOZ_GUARDED_BY(mMonitor);
   RefPtr<AndroidImageWrapper> mCurrentImage MOZ_GUARDED_BY(mMonitor);
-  // Identifies the outstanding frame until its buffer is acquired or the
-  // request is cleared. A frame-available notification or notification wait
-  // timeout leaves the ID intact.
-  Maybe<AndroidMediaCodecFrameId> mPendingFrameId MOZ_GUARDED_BY(mMonitor);
-  bool mWaitingFrameAvailable MOZ_GUARDED_BY(mMonitor) = false;
+  // A frame this reader asked the producer to render, until the producer
+  // announces it or reports that the release failed.
+  Maybe<AndroidMediaCodecFrameId> mRequestedFrameId MOZ_GUARDED_BY(mMonitor);
+  // Announced frames whose buffers have not been acquired, oldest first.
+  std::deque<AndroidMediaCodecFrameId> mRenderedFrames MOZ_GUARDED_BY(mMonitor);
+  uint64_t mFrameAvailableCount MOZ_GUARDED_BY(mMonitor) = 0;
   bool mIsPendingNextImage MOZ_GUARDED_BY(mMonitor) = false;
   bool mShuttingDown MOZ_GUARDED_BY(mMonitor) = false;
 

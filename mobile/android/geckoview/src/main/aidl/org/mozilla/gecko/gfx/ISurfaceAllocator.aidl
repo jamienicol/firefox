@@ -13,4 +13,8 @@ interface ISurfaceAllocator {
     void releaseSurface(in long handle);
     void maybeRenderImageReaderFirstFrame(in long handle, in long frameId);
     oneway void notifyImageReaderFrameReleaseFailed(in long handle, in long frameId);
+    // Sent after a frame's buffer is queued to the reader's Surface. Oneway
+    // calls preserve their order, so the compositor pairs acquired images
+    // with frame IDs in the order RDD sent them.
+    oneway void notifyImageReaderFrameRendered(in long handle, in long frameId);
 }

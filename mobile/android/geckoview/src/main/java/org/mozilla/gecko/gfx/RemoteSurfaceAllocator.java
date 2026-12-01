@@ -50,6 +50,9 @@ public final class RemoteSurfaceAllocator extends ISurfaceAllocator.Stub
   @WrapForJNI
   private static native void notifyImageReaderFrameReleaseFailedNative(long handle, long frameId);
 
+  @WrapForJNI
+  private static native void notifyImageReaderFrameRenderedNative(long handle, long frameId);
+
   /**
    * Queues a request to release a decoded buffer for rendering or discard in RDD. Copies the
    * callback under the registry lock, then makes the Binder call without that lock. Returns whether
@@ -99,6 +102,16 @@ public final class RemoteSurfaceAllocator extends ISurfaceAllocator.Stub
       }
     }
     notifyImageReaderFrameReleaseFailedNative(handle, frameId);
+  }
+
+  @Override
+  public void notifyImageReaderFrameRendered(final long handle, final long frameId) {
+    synchronized (this) {
+      if (!mClientConnected || mOwnedHandles.get(handle) != AllocationType.IMAGE_READER) {
+        return;
+      }
+    }
+    notifyImageReaderFrameRenderedNative(handle, frameId);
   }
 
   /**

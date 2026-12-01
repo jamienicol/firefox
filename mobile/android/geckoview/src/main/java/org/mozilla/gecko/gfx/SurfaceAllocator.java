@@ -31,20 +31,43 @@ import org.mozilla.gecko.process.GeckoServiceChildProcess;
         }
       };
 
+  private static synchronized ISurfaceAllocator imageReaderAllocator(
+      final long handle, final long readerId) {
+    final GeckoSurface surface = sSurfaces.get(handle);
+    if (surface == null || surface.getImageReaderId() != readerId) {
+      return null;
+    }
+    return sAllocator;
+  }
+
   private static void notifyImageReaderFrameReleaseFailed(
       final long handle, final long readerId, final long frameId) {
-    final ISurfaceAllocator allocator;
-    synchronized (SurfaceAllocator.class) {
-      final GeckoSurface surface = sSurfaces.get(handle);
-      if (surface == null || surface.getImageReaderId() != readerId || sAllocator == null) {
-        return;
-      }
-      allocator = sAllocator;
+    final ISurfaceAllocator allocator = imageReaderAllocator(handle, readerId);
+    if (allocator == null) {
+      return;
     }
     try {
       allocator.notifyImageReaderFrameReleaseFailed(handle, frameId);
     } catch (final RemoteException | SecurityException e) {
       Log.w(LOGTAG, "Failed to report ImageReader frame release failure", e);
+    }
+  }
+
+  /**
+   * Announces a frame whose buffer was queued to the compositor's ImageReader Surface. Native code
+   * calls this in queue order, and the oneway Binder call keeps that order.
+   */
+  @WrapForJNI
+  private static void notifyImageReaderFrameRendered(
+      final long handle, final long readerId, final long frameId) {
+    final ISurfaceAllocator allocator = imageReaderAllocator(handle, readerId);
+    if (allocator == null) {
+      return;
+    }
+    try {
+      allocator.notifyImageReaderFrameRendered(handle, frameId);
+    } catch (final RemoteException | SecurityException e) {
+      Log.w(LOGTAG, "Failed to announce ImageReader frame", e);
     }
   }
 
