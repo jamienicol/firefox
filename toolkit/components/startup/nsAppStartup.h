@@ -56,6 +56,8 @@ class nsAppStartup final : public nsIAppStartup,
   // startup crashes; also reused to gate BHR hang annotations since the
   // "startup" window for both happens to coincide.
   bool mStartupCrashAndHangTrackingEnded;
+  // Whether TrackStartupCrashResume() has been called.
+  bool mStartupCrashTrackingResumed;
   bool mWasSilentlyStarted;  // Was this startup a silent start?
 #if defined(XP_WIN)
   // If true, allow the process to live on after the last window is closed

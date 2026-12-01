@@ -195,6 +195,10 @@ BOOL WinLaunchChild(const wchar_t* exePath, int argc, wchar_t** argv,
 namespace mozilla {
 namespace startup {
 Result<nsCOMPtr<nsIFile>, nsresult> GetIncompleteStartupFile(nsIFile* aProfLD);
+// The canary used once startup crash tracking has been resumed, see
+// nsIAppStartup::trackStartupCrashResume.
+Result<nsCOMPtr<nsIFile>, nsresult> GetResumedIncompleteStartupFile(
+    nsIFile* aProfLD);
 
 void IncreaseDescriptorLimits();
 }  // namespace startup

@@ -290,6 +290,7 @@ extern void InstallSignalHandlers(const char* ProgramName);
 #define FILE_COMPATIBILITY_INFO "compatibility.ini"_ns
 #define FILE_INVALIDATE_CACHES ".purgecaches"_ns
 #define FILE_STARTUP_INCOMPLETE u".startup-incomplete"_ns
+#define FILE_STARTUP_INCOMPLETE_RESUMED u".startup-incomplete-resumed"_ns
 
 #if defined(MOZ_BLOCK_PROFILE_DOWNGRADE) || defined(MOZ_LAUNCHER_PROCESS) || \
     defined(MOZ_DEFAULT_BROWSER_AGENT)
@@ -5399,11 +5400,21 @@ Maybe<ShouldNotProcessUpdatesReason> ShouldNotProcessUpdates(
 #endif
 
 namespace mozilla::startup {
+static Result<nsCOMPtr<nsIFile>, nsresult> GetProfileFile(
+    nsIFile* aProfLD, const nsAString& aName) {
+  nsCOMPtr<nsIFile> file;
+  MOZ_TRY(aProfLD->Clone(getter_AddRefs(file)));
+  MOZ_TRY(file->Append(aName));
+  return std::move(file);
+}
+
 Result<nsCOMPtr<nsIFile>, nsresult> GetIncompleteStartupFile(nsIFile* aProfLD) {
-  nsCOMPtr<nsIFile> crashFile;
-  MOZ_TRY(aProfLD->Clone(getter_AddRefs(crashFile)));
-  MOZ_TRY(crashFile->Append(FILE_STARTUP_INCOMPLETE));
-  return std::move(crashFile);
+  return GetProfileFile(aProfLD, FILE_STARTUP_INCOMPLETE);
+}
+
+Result<nsCOMPtr<nsIFile>, nsresult> GetResumedIncompleteStartupFile(
+    nsIFile* aProfLD) {
+  return GetProfileFile(aProfLD, FILE_STARTUP_INCOMPLETE_RESUMED);
 }
 }  // namespace mozilla::startup
 
@@ -5424,7 +5435,19 @@ bool XREMain::CheckLastStartupWasCrash() {
   AutoFDClose fd;
   (void)crashFile.inspect()->OpenNSPRFileDesc(
       PR_WRONLY | PR_CREATE_FILE | PR_EXCL, 0666, getter_Transfers(fd));
-  return !fd;
+  bool lastStartupWasCrash = !fd;
+
+  // The canary for resumed startup crash tracking (see
+  // nsIAppStartup::trackStartupCrashResume) is not recreated at startup, so
+  // remove it, and treat it having existed as a crash too.
+  Result<nsCOMPtr<nsIFile>, nsresult> resumedCrashFile =
+      GetResumedIncompleteStartupFile(mProfLD);
+  if (resumedCrashFile.isOk() &&
+      resumedCrashFile.inspect()->Remove(false) != NS_ERROR_FILE_NOT_FOUND) {
+    lastStartupWasCrash = true;
+  }
+
+  return lastStartupWasCrash;
 }
 
 /*
@@ -7030,6 +7053,9 @@ int XREMain::XRE_main(int argc, char* argv[], const BootstrapConfig& aConfig) {
     if (mProfLD) {
       nsCOMPtr<nsIFile> crashFile = MOZ_TRY(GetIncompleteStartupFile(mProfLD));
       crashFile->Remove(false);
+      nsCOMPtr<nsIFile> resumedCrashFile =
+          MOZ_TRY(GetResumedIncompleteStartupFile(mProfLD));
+      resumedCrashFile->Remove(false);
     }
     return NS_OK;
   });

@@ -119,6 +119,12 @@ export class GeckoViewStartup {
   // getAppPermissions() has no in-flight deduplication of its own.
   #localNetworkPermissionPending = false;
 
+  // Whether a GeckoView window has been opened since Gecko started.
+  #windowOpened = false;
+
+  // Whether startup crash tracking was ended before any window was opened.
+  #startupCrashTrackingEndedWithoutWindow = false;
+
   /**
    * Asks the app to request the OS ACCESS_LOCAL_NETWORK permission, in response
    * to networking being about to connect to the local network. Fire and forget:
@@ -156,6 +162,23 @@ export class GeckoViewStartup {
         granted ? "granted" : "denied"
       );
     }
+  }
+
+  /**
+   * Ends startup crash tracking if Gecko was started without a window, e.g.
+   * to run a scheduled job in the background. Such sessions may never open a
+   * window, so would never reach "browser-idle-startup-tasks-finished". If
+   * the process is then killed, the next startup would be treated as
+   * following a startup crash, and the startup caches discarded. Tracking is
+   * resumed if a window is opened later.
+   */
+  #maybeEndStartupCrashTrackingWithoutWindow() {
+    if (this.#windowOpened) {
+      return;
+    }
+    debug`Ending startup crash tracking without a window`;
+    this.#startupCrashTrackingEndedWithoutWindow = true;
+    Services.startup.trackStartupCrashEnd();
   }
 
   /* ----------  nsIObserver  ---------- */
@@ -380,6 +403,7 @@ export class GeckoViewStartup {
         ]);
 
         Services.obs.addObserver(this, "browser-idle-startup-tasks-finished");
+        Services.obs.addObserver(this, "domwindowopened");
         Services.obs.addObserver(this, "handlersvc-store-initialized");
         Services.obs.addObserver(
           this,
@@ -387,6 +411,20 @@ export class GeckoViewStartup {
         );
 
         Services.obs.notifyObservers(null, "geckoview-startup-complete");
+
+        // Deferred so that a window being opened as part of a foreground
+        // launch usually gets in first, avoiding needlessly ending then
+        // resuming tracking.
+        InitLater(() => this.#maybeEndStartupCrashTrackingWithoutWindow());
+        break;
+      }
+      case "domwindowopened": {
+        Services.obs.removeObserver(this, aTopic);
+        this.#windowOpened = true;
+        if (this.#startupCrashTrackingEndedWithoutWindow) {
+          debug`Resuming startup crash tracking for first window`;
+          Services.startup.trackStartupCrashResume();
+        }
         break;
       }
       case "network:request-local-network-permission": {

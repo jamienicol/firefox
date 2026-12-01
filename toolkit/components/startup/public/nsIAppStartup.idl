@@ -100,6 +100,15 @@ interface nsIAppStartup : nsISupports
     void trackStartupCrashEnd();
 
     /**
+     * Resume startup crash tracking after trackStartupCrashEnd() was called,
+     * e.g. because the application started in the background and is only now
+     * opening its first window. A crash before the next trackStartupCrashEnd()
+     * call is treated as a startup crash on the next startup. Does nothing if
+     * tracking has not ended or has already been resumed once.
+     */
+    void trackStartupCrashResume();
+
+    /**
      * The following flags may be passed as the aMode parameter to the quit
      * method.  One and only one of the "Quit" flags must be specified.  The
      * eRestart flag may be bit-wise combined with one of the "Quit" flags to

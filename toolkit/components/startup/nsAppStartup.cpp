@@ -162,7 +162,8 @@ nsAppStartup::nsAppStartup()
       mStartingUp(true),
       mAttemptingQuit(false),
       mIsSafeModeNecessary(false),
-      mStartupCrashAndHangTrackingEnded(false) {
+      mStartupCrashAndHangTrackingEnded(false),
+      mStartupCrashTrackingResumed(false) {
   char* mozAppSilentStart = PR_GetEnv("MOZ_APP_SILENT_START");
 
   /* When calling PR_SetEnv() with an empty value the existing variable may
@@ -945,6 +946,7 @@ nsAppStartup::TrackStartupCrashBegin(bool* aIsSafeModeNecessary) {
   nsresult rv;
 
   mStartupCrashAndHangTrackingEnded = false;
+  mStartupCrashTrackingResumed = false;
 
   StartupTimeline::Record(StartupTimeline::STARTUP_CRASH_DETECTION_BEGIN);
 
@@ -1045,19 +1047,17 @@ nsAppStartup::TrackStartupCrashBegin(bool* aIsSafeModeNecessary) {
   return rv;
 }
 
-static nsresult RemoveIncompleteStartupFile() {
-  nsCOMPtr<nsIFile> file;
+static nsresult RemoveIncompleteStartupFile(bool aResumed) {
+  nsCOMPtr<nsIFile> profLD;
   MOZ_TRY(NS_GetSpecialDirectory(NS_APP_USER_PROFILE_LOCAL_50_DIR,
-                                 getter_AddRefs(file)));
+                                 getter_AddRefs(profLD)));
+  nsCOMPtr<nsIFile> file = MOZ_TRY(
+      aResumed ? mozilla::startup::GetResumedIncompleteStartupFile(profLD)
+               : mozilla::startup::GetIncompleteStartupFile(profLD));
 
   return NS_DispatchBackgroundTask(NS_NewRunnableFunction(
       "RemoveIncompleteStartupFile", [file = std::move(file)] {
-        auto incompleteStartup =
-            mozilla::startup::GetIncompleteStartupFile(file);
-        if (NS_WARN_IF(incompleteStartup.isErr())) {
-          return;
-        }
-        (void)NS_WARN_IF(NS_FAILED(incompleteStartup.unwrap()->Remove(false)));
+        (void)NS_WARN_IF(NS_FAILED(file->Remove(false)));
       }));
 }
 
@@ -1073,11 +1073,14 @@ nsAppStartup::TrackStartupCrashEnd() {
     return NS_OK;
   mStartupCrashAndHangTrackingEnded = true;
 
-  StartupTimeline::Record(StartupTimeline::STARTUP_CRASH_DETECTION_END);
+  if (!mStartupCrashTrackingResumed) {
+    StartupTimeline::Record(StartupTimeline::STARTUP_CRASH_DETECTION_END);
+  }
 
   // Remove the incomplete startup canary file, so the next startup doesn't
   // detect a recent startup crash.
-  (void)NS_WARN_IF(NS_FAILED(RemoveIncompleteStartupFile()));
+  (void)NS_WARN_IF(
+      NS_FAILED(RemoveIncompleteStartupFile(mStartupCrashTrackingResumed)));
 
   // Use the timestamp of XRE_main as an approximation for the lock file
   // timestamp. See MAX_STARTUP_BUFFER for the buffer time period.
@@ -1123,6 +1126,32 @@ nsAppStartup::TrackStartupCrashEnd() {
   rv = prefs->SavePrefFile(nullptr);
 
   return rv;
+}
+
+NS_IMETHODIMP
+nsAppStartup::TrackStartupCrashResume() {
+  if (!mStartupCrashAndHangTrackingEnded || mStartupCrashTrackingResumed) {
+    return NS_OK;
+  }
+
+  nsCOMPtr<nsIFile> profLD;
+  MOZ_TRY(NS_GetSpecialDirectory(NS_APP_USER_PROFILE_LOCAL_50_DIR,
+                                 getter_AddRefs(profLD)));
+  nsCOMPtr<nsIFile> file =
+      MOZ_TRY(mozilla::startup::GetResumedIncompleteStartupFile(profLD));
+
+  // This is a separate file from the one removed when tracking ended, so a
+  // removal still pending on a background thread cannot remove it. It is
+  // created synchronously so that it exists before anything it is meant to
+  // cover runs.
+  nsresult rv = file->Create(nsIFile::NORMAL_FILE_TYPE, 0666);
+  if (NS_FAILED(rv) && rv != NS_ERROR_FILE_ALREADY_EXISTS) {
+    return rv;
+  }
+
+  mStartupCrashAndHangTrackingEnded = false;
+  mStartupCrashTrackingResumed = true;
+  return NS_OK;
 }
 
 NS_IMETHODIMP

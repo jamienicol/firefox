@@ -7,3 +7,5 @@ skip-if = [
 ["test_quit_request.js"]
 
 ["test_startup_crash.js"]
+
+["test_startup_crash_resume.js"]
