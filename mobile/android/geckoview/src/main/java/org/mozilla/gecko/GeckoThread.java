@@ -150,6 +150,8 @@ public class GeckoThread extends Thread {
   public static final int FLAG_DISABLE_LOW_MEMORY_DETECTION =
       1 << 3; // Disable low-memory detection and notifications.
   public static final int FLAG_CHILD = 1 << 4; // This is a child process.
+  public static final int FLAG_CRASH_BEFORE_LOAD =
+      1 << 5; // Test-only: throw an uncaught exception before loading Gecko.
 
   /* package */ static final String EXTRA_ARGS = "args";
 
@@ -467,6 +469,10 @@ public class GeckoThread extends Thread {
 
     final Context context = GeckoAppShell.getApplicationContext();
     final List<String> env = getEnvFromExtras(mInitInfo.extras);
+
+    if ((mInitInfo.flags & FLAG_CRASH_BEFORE_LOAD) != 0) {
+      throw new RuntimeException("Crashing due to FLAG_CRASH_BEFORE_LOAD");
+    }
 
     // In Gecko, the native crash reporter is enabled by default in opt builds, and
     // disabled by default in debug builds. This may be inconsistent with whether a GeckoView

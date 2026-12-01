@@ -776,9 +776,7 @@ public final class GeckoProcessManager {
                 .args(args)
                 .userSerialNumber(System.getenv("MOZ_ANDROID_USER_SERIAL_NUMBER"))
                 .extras(GeckoThread.getActiveExtras())
-                .flags(
-                    filterFlagsForChild(
-                        GeckoThread.getActiveFlags(), type != GeckoProcessType.PARENT))
+                .flags(filterFlagsForChild(GeckoThread.getActiveFlags(), type))
                 .fds(fds)
                 .build());
 
@@ -800,9 +798,23 @@ public final class GeckoProcessManager {
     return result;
   }
 
-  private static int filterFlagsForChild(final int flags, final boolean child) {
+  private static boolean shouldCrashBeforeLoad(final GeckoProcessType type) {
+    if (!isContent(type)) {
+      return false;
+    }
+    // Only allow the GeckoView junit test app to trigger this.
+    if (!GeckoAppShell.getApplicationContext()
+        .getPackageName()
+        .equals("org.mozilla.geckoview.test")) {
+      return false;
+    }
+    return "1".equals(System.getenv("MOZ_TEST_CRASH_CONTENT_BEFORE_LOAD"));
+  }
+
+  private static int filterFlagsForChild(final int flags, final GeckoProcessType type) {
     return (flags & GeckoThread.FLAG_ENABLE_NATIVE_CRASHREPORTER)
-        | (child ? GeckoThread.FLAG_CHILD : 0);
+        | (type != GeckoProcessType.PARENT ? GeckoThread.FLAG_CHILD : 0)
+        | (shouldCrashBeforeLoad(type) ? GeckoThread.FLAG_CRASH_BEFORE_LOAD : 0);
   }
 
   private static class StartInfo {
