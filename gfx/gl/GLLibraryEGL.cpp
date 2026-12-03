@@ -44,6 +44,12 @@
 #  include <gdk/gdk.h>
 #endif  // MOZ_WAYLAND
 
+#ifdef MOZ_WIDGET_ANDROID
+#  include <errno.h>
+#  include <sys/stat.h>
+#  include <sys/system_properties.h>
+#endif
+
 #include <mutex>  // for call_once
 
 namespace mozilla {
@@ -954,6 +960,77 @@ static void MarkExtensions(const char* rawExtString, bool shouldDumpExts,
 
 // -
 
+#ifdef MOZ_WIDGET_ANDROID
+// Samsung's Android 14 Vulkan driver (used by its system ANGLE) keeps its
+// on-disk shader cache in $ANDROID_DATA/data/<argv[0]>/cache. For child
+// processes argv[0] is "<package>:<suffix>", so that directory doesn't exist
+// and every pipeline gets compiled from scratch on each launch. While the
+// driver initializes, point ANDROID_DATA at a directory that does exist.
+class MOZ_RAII AutoSamsungShaderCacheWorkaround final {
+ public:
+  AutoSamsungShaderCacheWorkaround() {
+    char sdk[PROP_VALUE_MAX] = {};
+    __system_property_get("ro.build.version.sdk", sdk);
+    if (strcmp(sdk, "34") != 0) {
+      return;
+    }
+    char vulkanHw[PROP_VALUE_MAX] = {};
+    __system_property_get("ro.hardware.vulkan", vulkanHw);
+    if (strcmp(vulkanHw, "samsung") != 0) {
+      return;
+    }
+
+    // Matches how the driver gets the name: at most 255 bytes of
+    // /proc/self/cmdline, or /proc/self/comm if that is 10 chars or fewer.
+    nsAutoCString processName;
+    if (FILE* f = fopen("/proc/self/cmdline", "r")) {
+      char buf[256] = {};
+      fread(buf, 1, 255, f);
+      fclose(f);
+      processName = buf;
+    }
+    if (processName.Length() <= 10 || processName.FindChar(':') == kNotFound) {
+      return;
+    }
+
+    const char* oldAndroidData = getenv("ANDROID_DATA");
+    if (!oldAndroidData) {
+      return;
+    }
+
+    const char* cacheDirectory = getenv("CACHE_DIRECTORY");
+    if (!cacheDirectory || !*cacheDirectory) {
+      return;
+    }
+    const nsPrintfCString base("%s/scpc", cacheDirectory);
+
+    const nsPrintfCString cacheDir("%s/data/%s/cache", base.get(),
+                                   processName.get());
+    for (int32_t i = cacheDir.FindChar('/', 1); i != kNotFound;
+         i = cacheDir.FindChar('/', i + 1)) {
+      mkdir(nsCString(Substring(cacheDir, 0, i)).get(), 0700);
+    }
+    if (mkdir(cacheDir.get(), 0700) != 0 && errno != EEXIST) {
+      return;
+    }
+
+    mOldValue.emplace(oldAndroidData);
+    setenv("ANDROID_DATA", base.get(), 1);
+    printf_stderr("Samsung shader cache workaround: ANDROID_DATA=%s\n",
+                  base.get());
+  }
+
+  ~AutoSamsungShaderCacheWorkaround() {
+    if (mOldValue) {
+      setenv("ANDROID_DATA", mOldValue->get(), 1);
+    }
+  }
+
+ private:
+  Maybe<nsCString> mOldValue;
+};
+#endif
+
 // static
 std::shared_ptr<EglDisplay> EglDisplay::Create(
     GLLibraryEGL& lib, const EGLDisplay display, const bool isWarp,
@@ -969,8 +1046,13 @@ std::shared_ptr<EglDisplay> EglDisplay::Create(
     }
   }
 
-  if (!lib.fInitialize(display, nullptr, nullptr)) {
-    return nullptr;
+  {
+#ifdef MOZ_WIDGET_ANDROID
+    AutoSamsungShaderCacheWorkaround samsungShaderCacheWorkaround;
+#endif
+    if (!lib.fInitialize(display, nullptr, nullptr)) {
+      return nullptr;
+    }
   }
 
   static std::once_flag sMesaLeakFlag;
