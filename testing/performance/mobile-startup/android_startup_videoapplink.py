@@ -44,6 +44,10 @@ BACKGROUND_TABS = [
     "https://www.temu.com",
     "https://www.espn.com/nfl/game/_/gameId/401671793/chiefs-falcons",
 ]
+# Local stand-ins for BACKGROUND_TABS, served from newssite-nuxt/warmup/. The
+# live sites sometimes fail to load on CI, leaving the shader cache unpopulated.
+# Together these pages use the same set of WebRender shaders as the live sites.
+LOCAL_BACKGROUND_TABS = ["search.html", "article.html", "shop.html", "sports.html"]
 CROP_TOP, CROP_BOTTOM, CROP_LEFT, CROP_RIGHT = (
     100,
     440,
@@ -80,7 +84,7 @@ class InvalidLastFrame(Exception):
 
 
 class ImageAnalzer:
-    def __init__(self, browser, test, test_url, profilers):
+    def __init__(self, browser, test, test_url, profilers, warmup_url=None):
         if test == "homeview_startup":
             self.metric_name = PERFHERDER_NAMES[test]
         else:
@@ -92,6 +96,12 @@ class ImageAnalzer:
         self.test = test
         self.acceptable_error = ACCEPTABLE_THRESHOLD_ERROR[test]
         self.test_url = test_url
+        if warmup_url:
+            self.background_tabs = [
+                f"{warmup_url}/{page}" for page in LOCAL_BACKGROUND_TABS
+            ]
+        else:
+            self.background_tabs = BACKGROUND_TABS
         self.width = 0
         self.height = 0
         self.video_name = ""
@@ -230,7 +240,7 @@ class ImageAnalzer:
         # Add background tabs that allow us to see the impact of having background tabs open
         # when we do the cold applink startup test. This makes the test workload more realistic
         # and will also help catch regressions that affect per-open-tab startup work.
-        for website in BACKGROUND_TABS:
+        for website in self.background_tabs:
             self.device.shell(self.nav_start_command + website)
             time.sleep(3)
         if self.test == "mobile_restore":
@@ -458,12 +468,13 @@ def get_profiler_combinations():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 5):
         raise Exception("Didn't pass the args properly :(")
     start_video_timestamp = []
     browser = sys.argv[1]
     test = sys.argv[2]
     test_url = sys.argv[3]
+    warmup_url = sys.argv[4] if len(sys.argv) == 5 else None
 
     base_testing_dir = os.environ["TESTING_DIR"]
     profiler_combinations = get_profiler_combinations()
@@ -480,7 +491,7 @@ if __name__ == "__main__":
         else:
             os.environ["TESTING_DIR"] = base_testing_dir
 
-        ImageObject = ImageAnalzer(browser, test, test_url, profilers)
+        ImageObject = ImageAnalzer(browser, test, test_url, profilers, warmup_url)
         for iteration in range(iterations):
             nav_done_frame = ImageObject.run_test(iteration)
             try:
