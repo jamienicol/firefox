@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>toronto weather - Search</title>
+<style>
+  body { margin: 0; font-family: sans-serif; color: #202124; background: #fff; }
+  header { padding: 12px 16px; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2); }
+  .logo { font-size: 24px; font-weight: bold; color: #3b7d4f; }
+  .searchbox {
+    margin-top: 10px; padding: 10px 16px;
+    border: 1px solid #dfe1e5; border-radius: 24px;
+  }
+  nav { display: flex; gap: 16px; padding: 10px 16px; color: #5f6368; font-size: 14px; }
+  nav .active { color: #3b7d4f; border-bottom: 3px solid #3b7d4f; }
+  .weather {
+    margin: 12px 16px; padding: 16px; border-radius: 16px; overflow: hidden;
+    background: linear-gradient(#5b6fa8, #a7b3d6); color: #fff;
+  }
+  .weather .temp { font-size: 48px; }
+  .forecast { display: flex; justify-content: space-between; margin-top: 12px; font-size: 13px; }
+  .result { margin: 0 16px; padding: 12px 0; border-bottom: 1px solid #ebebeb; }
+  .result a { color: #2a4d9b; font-size: 18px; text-decoration: none; }
+  .result .url { color: #557a3a; font-size: 13px; }
+  .result p { margin: 4px 0 0; font-size: 14px; color: #4d5156; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">Search</div>
+  <div class="searchbox">toronto weather</div>
+</header>
+<nav><span class="active">All</span><span>News</span><span>Images</span><span>Maps</span><span>Videos</span></nav>
+<div class="weather">
+  <div>Toronto, ON</div>
+  <div class="temp">-2&deg;C</div>
+  <div>Mostly cloudy &middot; Precipitation 10% &middot; Humidity 72% &middot; Wind 18 km/h</div>
+  <div class="forecast">
+    <span>Thu<br>1&deg; -4&deg;</span><span>Fri<br>3&deg; -1&deg;</span><span>Sat<br>5&deg; 0&deg;</span>
+    <span>Sun<br>2&deg; -3&deg;</span><span>Mon<br>-1&deg; -6&deg;</span><span>Tue<br>0&deg; -5&deg;</span>
+  </div>
+</div>
+<div class="result">
+  <div class="url">weather.example.com &rsaquo; ca &rsaquo; toronto</div>
+  <a href="#">Toronto, ON 14 day weather forecast</a>
+  <p>Hourly and daily forecasts with temperature, precipitation, wind and UV index for the city of Toronto.</p>
+</div>
+<div class="result">
+  <div class="url">news.example.com &rsaquo; weather</div>
+  <a href="#">Snow expected across the GTA this weekend</a>
+  <p>Forecasters say up to 10 cm could fall overnight Saturday, with temperatures dipping well below freezing.</p>
+</div>
+<div class="result">
+  <div class="url">climate.example.org &rsaquo; toronto</div>
+  <a href="#">Toronto climate: average temperature by month</a>
+  <p>Historical climate data and monthly averages for temperature, rainfall and snowfall.</p>
+</div>
+</body>
+</html>
