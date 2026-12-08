@@ -752,7 +752,7 @@ AccelerationFallback GPUProcessManager::FallbackFromAcceleration(
   }
 }
 
-void GPUProcessManager::DisableWebRenderConfig(wr::WebRenderError aError,
+bool GPUProcessManager::DisableWebRenderConfig(wr::WebRenderError aError,
                                                const nsCString& aMsg) {
   // Clear out any cached errors from a remote device reset.
   mLastError.reset();
@@ -772,6 +772,18 @@ void GPUProcessManager::DisableWebRenderConfig(wr::WebRenderError aError,
     gfxVars::SetUseWebRenderDCompVideoSwOverlayWin(false);
   }
 
+  // If the new configuration cannot be applied to the existing GPU process,
+  // shut it down cleanly and launch a new one. Reset the counter so that we
+  // move on to the next fallback quickly should the new process be unstable.
+  if (fallback == AccelerationFallback::RestartGPUProcess && mProcess) {
+    GPUPROCESS_LOG("Restarting GPU process {} for fallback", mProcessToken);
+    mUnstableProcessAttempts = 1;
+    CompositorManagerChild::OnGPUProcessLost(mProcessToken);
+    DestroyProcess();
+    HandleProcessLost();
+    return true;
+  }
+
   // If we still have the GPU process, and we fallback to a new configuration
   // that prefers to have the GPU process, reset the counter. Because we
   // updated the gfxVars, we call GPUChild::EnsureGPUReady to force us to wait
@@ -782,11 +794,14 @@ void GPUProcessManager::DisableWebRenderConfig(wr::WebRenderError aError,
     mUnstableProcessAttempts = 1;
     mGPUChild->EnsureGPUReady(/* aForceSync */ true);
   }
+  return false;
 }
 
 void GPUProcessManager::DisableWebRender(wr::WebRenderError aError,
                                          const nsCString& aMsg) {
-  DisableWebRenderConfig(aError, aMsg);
+  if (DisableWebRenderConfig(aError, aMsg)) {
+    return;
+  }
   if (mProcess) {
     DestroyRemoteCompositorSessions();
   } else {
@@ -952,7 +967,8 @@ void GPUProcessManager::OnInProcessDeviceReset(DeviceResetReason aReason,
     gfxCriticalNoteOnce << "In-process device reset threshold exceeded";
 #ifdef MOZ_WIDGET_GTK
     // FIXME(aosmond): Should we disable WebRender on other platforms?
-    DisableWebRenderConfig(wr::WebRenderError::EXCESSIVE_RESETS, nsCString());
+    (void)DisableWebRenderConfig(wr::WebRenderError::EXCESSIVE_RESETS,
+                                 nsCString());
 #endif
   }
 #ifdef XP_WIN
@@ -986,7 +1002,9 @@ void GPUProcessManager::OnRemoteProcessDeviceReset(
       return;
     }
 
-    DisableWebRenderConfig(wr::WebRenderError::EXCESSIVE_RESETS, ""_ns);
+    if (DisableWebRenderConfig(wr::WebRenderError::EXCESSIVE_RESETS, ""_ns)) {
+      return;
+    }
   }
 
   DestroyRemoteCompositorSessions();

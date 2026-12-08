@@ -68,6 +68,7 @@ inline uint32_t BackendTypeBit(BackendType b) { return 1 << uint8_t(b); }
 enum class AccelerationFallback : uint8_t {
   DisableGPUProcess,
   KeepGPUProcess,
+  RestartGPUProcess,
 };
 
 }  // namespace gfx
