@@ -3952,10 +3952,9 @@ void gfxPlatform::NotifyCompositorCreated(LayersBackend aBackend) {
 }
 
 /* static */
-bool gfxPlatform::FallbackFromAcceleration(FeatureStatus aStatus,
-                                           const char* aMessage,
-                                           const nsACString& aFailureId,
-                                           bool aCrashAfterFinalFallback) {
+AccelerationFallback gfxPlatform::FallbackFromAcceleration(
+    FeatureStatus aStatus, const char* aMessage, const nsACString& aFailureId,
+    bool aCrashAfterFinalFallback) {
   // We always want to ensure (Hardware) WebRender is disabled.
   if (gfxConfig::IsEnabled(Feature::WEBRENDER)) {
     gfxConfig::GetFeature(Feature::WEBRENDER)
@@ -3971,7 +3970,7 @@ bool gfxPlatform::FallbackFromAcceleration(FeatureStatus aStatus,
     // Fallback to Software WebRender + D3D11 compositing.
     gfxCriticalNote << "Fallback WR to SW-WR + D3D11";
     gfxVars::SetUseSoftwareWebRender(true);
-    return true;
+    return AccelerationFallback::KeepGPUProcess;
   }
 
   if (gfxVars::AllowSoftwareWebRenderD3D11() &&
@@ -3979,7 +3978,7 @@ bool gfxPlatform::FallbackFromAcceleration(FeatureStatus aStatus,
     // Fallback from Software WebRender + D3D11 to Software WebRender.
     gfxCriticalNote << "Fallback SW-WR + D3D11 to SW-WR";
     gfxVars::SetAllowSoftwareWebRenderD3D11(false);
-    return true;
+    return AccelerationFallback::KeepGPUProcess;
   }
 
   // We aren't using Software WebRender + D3D11 compositing, so turn off D3D11.
@@ -3998,7 +3997,7 @@ bool gfxPlatform::FallbackFromAcceleration(FeatureStatus aStatus,
     // Fallback to Software WebRender + OpenGL compositing.
     gfxCriticalNote << "Fallback WR to SW-WR + OpenGL";
     gfxVars::SetUseSoftwareWebRender(true);
-    return true;
+    return AccelerationFallback::KeepGPUProcess;
   }
 #else
   // Non-Android wants to fallback to Software WebRender.
@@ -4016,7 +4015,7 @@ bool gfxPlatform::FallbackFromAcceleration(FeatureStatus aStatus,
         "Disabled by fallback to Software WebRender",
         "FEATURE_FAILURE_DISABLED_BY_FALLBACK_SOFTWARE_WEBRENDER"_ns);
     gfxVars::SetUseSoftwareWebRender(true);
-    return true;
+    return AccelerationFallback::KeepGPUProcess;
   }
 
   if ((gfxVars::UseAcceleratedCanvas2D() &&
@@ -4035,7 +4034,7 @@ bool gfxPlatform::FallbackFromAcceleration(FeatureStatus aStatus,
         FeatureStatus::UnavailableNoGpuProcess,
         "Disabled by GPU process instability",
         "FEATURE_FAILURE_DISABLED_BY_GPU_PROCESS_INSTABILITY"_ns);
-    return true;
+    return AccelerationFallback::KeepGPUProcess;
   }
 
   if (aCrashAfterFinalFallback) {
@@ -4044,7 +4043,7 @@ bool gfxPlatform::FallbackFromAcceleration(FeatureStatus aStatus,
 
   // Continue using Software WebRender.
   gfxCriticalNoteOnce << "Fallback remains SW-WR";
-  return false;
+  return AccelerationFallback::DisableGPUProcess;
 }
 
 /* static */
