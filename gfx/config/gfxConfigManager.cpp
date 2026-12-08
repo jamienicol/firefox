@@ -50,8 +50,8 @@ void gfxConfigManager::Init() {
                   mWrAngleEnabled);
   EmplaceUserPref(StaticPrefs::GetPrefName_gfx_angle_vulkan_enabled(),
                   mAngleVulkanEnabled);
-#ifdef XP_WIN
   mWrRequireAngle = StaticPrefs::gfx_webrender_require_angle_AtStartup();
+#ifdef XP_WIN
   mWrDCompWinEnabled = StaticPrefs::gfx_webrender_dcomp_win_enabled_AtStartup();
 #endif
 

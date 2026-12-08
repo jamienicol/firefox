@@ -3966,6 +3966,22 @@ void gfxPlatform::NotifyCompositorCreated(LayersBackend aBackend) {
 AccelerationFallback gfxPlatform::FallbackFromAcceleration(
     FeatureStatus aStatus, const char* aMessage, const nsACString& aFailureId,
     bool aCrashAfterFinalFallback) {
+#ifdef XP_DARWIN
+  // Before disabling hardware WebRender, try falling back from ANGLE to native
+  // GL. ANGLE usage is baked into GPU process state such as the sandbox and
+  // the RenderThread's shared GL context, so it requires a new GPU process.
+  if (gfxConfig::IsEnabled(Feature::WEBRENDER) &&
+      gfxConfig::IsEnabled(Feature::GPU_PROCESS) &&
+      gfxVars::UseWebRenderANGLE() && !gfxVars::UseSoftwareWebRender() &&
+      !StaticPrefs::gfx_webrender_require_angle_AtStartup()) {
+    gfxCriticalNote << "Fallback WR ANGLE to WR non-ANGLE";
+    gfxConfig::GetFeature(Feature::WEBRENDER_ANGLE)
+        .ForceDisable(aStatus, aMessage, aFailureId);
+    gfxVars::SetUseWebRenderANGLE(false);
+    return AccelerationFallback::RestartGPUProcess;
+  }
+#endif
+
   // We always want to ensure (Hardware) WebRender is disabled.
   if (gfxConfig::IsEnabled(Feature::WEBRENDER)) {
     gfxConfig::GetFeature(Feature::WEBRENDER)

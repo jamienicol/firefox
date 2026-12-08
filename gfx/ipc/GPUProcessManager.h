@@ -291,7 +291,11 @@ class GPUProcessManager final : public GPUProcessHost::Listener {
   // acceleration.
   bool OnDeviceReset(bool aTrackThreshold);
 
-  void DisableWebRenderConfig(wr::WebRenderError aError, const nsCString& aMsg);
+  // Returns true if the GPU process was restarted to apply the fallback, in
+  // which case compositor sessions have already been destroyed and rendering
+  // will be reinitialized once the new process has launched.
+  [[nodiscard]] bool DisableWebRenderConfig(wr::WebRenderError aError,
+                                            const nsCString& aMsg);
 
   void FallbackToSoftware(const char* aMessage);
 

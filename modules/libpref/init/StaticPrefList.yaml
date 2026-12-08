@@ -8493,12 +8493,16 @@
 #endif
   mirror: once
 
-#ifdef XP_WIN
 - name: gfx.webrender.require-angle
   type: bool
+#ifdef XP_WIN
   value: true
+#else
+  value: false
+#endif
   mirror: once
 
+#ifdef XP_WIN
 - name: gfx.webrender.flip-sequential
   type: bool
   value: false
