@@ -57,6 +57,7 @@ ERROR_THRESHOLD = 8  # This is the lower bound for the high pass filter to remov
 MAX_STARTUP_TIME = 25000  # 25000ms = 25 seconds
 PROD_CHRM = "chrome-m"
 PROD_FENIX = "fenix"
+WORKMANAGER_JOB_SERVICE = "androidx.work.impl.background.systemjob.SystemJobService"
 
 # The certificate served by newssite-setup.sh. Its fingerprint goes into
 # cert_override.txt so Fenix trusts the local HTTPS server.
@@ -160,11 +161,27 @@ class ImageAnalzer:
         # so that the app can save state such as its startup caches.
         self.device.shell("input keyevent KEYCODE_HOME")
         time.sleep(2)
-        self.device.shell(f"am force-stop {self.package_name}")
-        # Extra delay needed to avoid shutdown thread active during startup
-        time.sleep(3)
+        self._stop_application()
         if self.test_url.startswith("https"):
             self._add_cert_override()
+
+    def _stop_application(self):
+        # If a WorkManager job is running when the app is force-stopped, the
+        # system can immediately relaunch the app to run its job service.
+        # Disabling the job service while stopping the app cancels its jobs
+        # and prevents it from being bound. WorkManager reschedules the jobs
+        # when the app is next launched.
+        job_service = None
+        if self.browser == PROD_FENIX:
+            job_service = f"{self.package_name}/{WORKMANAGER_JOB_SERVICE}"
+            self.device.shell(f"pm disable {job_service}")
+        try:
+            self.device.shell(f"am force-stop {self.package_name}")
+            # Extra delay needed to avoid shutdown thread active during startup
+            time.sleep(3)
+        finally:
+            if job_service:
+                self.device.shell(f"pm enable {job_service}")
 
     def _add_cert_override(self):
         """Write cert_override.txt to the Fenix profile.
@@ -224,6 +241,12 @@ class ImageAnalzer:
     def get_video(self, run):
         self.video_name = f"vid{run}_{self.browser}.mp4"
         video_location = f"/sdcard/Download/{self.video_name}"
+
+        pids = self.device.pidof(self.package_name)
+        if pids:
+            raise RuntimeError(
+                f"{self.package_name} is already running (PID {pids[0]}) before the measured launch"
+            )
 
         # Bug 1927548 - Recording command doesn't use mozdevice shell because the mozdevice shell
         # outputs an adbprocess obj whose adbprocess.proc.kill() does not work when called
