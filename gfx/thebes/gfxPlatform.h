@@ -64,6 +64,12 @@ class FeatureState;
 
 inline uint32_t BackendTypeBit(BackendType b) { return 1 << uint8_t(b); }
 
+// What should happen to the GPU process after falling back from acceleration.
+enum class AccelerationFallback : uint8_t {
+  DisableGPUProcess,
+  KeepGPUProcess,
+};
+
 }  // namespace gfx
 namespace dom {
 class SystemFontListEntry;
@@ -785,14 +791,13 @@ class gfxPlatform : public mozilla::layers::MemoryPressureListener {
 
   static const char* WebRenderResourcePathOverride();
 
-  // Returns true if we would like to keep the GPU process if possible.
+  // Returns what the new configuration requires of the GPU process.
   // If aCrashAfterFinalFallback is true then crash if we have already
   // exhausted all of our fallback options. Otherwise we remain on the final
   // fallback configuration.
-  static bool FallbackFromAcceleration(mozilla::gfx::FeatureStatus aStatus,
-                                       const char* aMessage,
-                                       const nsACString& aFailureId,
-                                       bool aCrashAfterFinalFallback = false);
+  static mozilla::gfx::AccelerationFallback FallbackFromAcceleration(
+      mozilla::gfx::FeatureStatus aStatus, const char* aMessage,
+      const nsACString& aFailureId, bool aCrashAfterFinalFallback = false);
 
   void NotifyFrameStats(nsTArray<mozilla::layers::FrameStats>&& aFrameStats);
 

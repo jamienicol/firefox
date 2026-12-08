@@ -315,7 +315,7 @@ bool GPUProcessManager::MaybeDisableGPUProcess(const char* aMessage,
     return true;
   }
 
-  bool wantRestart;
+  AccelerationFallback fallback;
   {
     // Collect the gfxVar updates into a single message.
     gfxVarsCollectUpdates collect;
@@ -327,16 +327,16 @@ bool GPUProcessManager::MaybeDisableGPUProcess(const char* aMessage,
     }
 
     if (mLastError) {
-      wantRestart =
+      fallback =
           FallbackFromAcceleration(mLastError.value(), mLastErrorMsg.ref());
       mLastError.reset();
       mLastErrorMsg.reset();
     } else {
-      wantRestart = gfxPlatform::FallbackFromAcceleration(
+      fallback = gfxPlatform::FallbackFromAcceleration(
           FeatureStatus::Unavailable, aMessage,
           "FEATURE_FAILURE_GPU_PROCESS_ERROR"_ns);
     }
-    if (aAllowRestart && wantRestart) {
+    if (aAllowRestart && fallback != AccelerationFallback::DisableGPUProcess) {
       // The fallback method can make use of the GPU process.
       return false;
     }
@@ -714,8 +714,8 @@ void GPUProcessManager::SimulateDeviceReset() {
   }
 }
 
-bool GPUProcessManager::FallbackFromAcceleration(wr::WebRenderError aError,
-                                                 const nsCString& aMsg) {
+AccelerationFallback GPUProcessManager::FallbackFromAcceleration(
+    wr::WebRenderError aError, const nsCString& aMsg) {
   if (aError == wr::WebRenderError::INITIALIZE) {
     return gfxPlatform::FallbackFromAcceleration(
         gfx::FeatureStatus::Unavailable, "WebRender initialization failed",
@@ -758,15 +758,16 @@ void GPUProcessManager::DisableWebRenderConfig(wr::WebRenderError aError,
   mLastError.reset();
   mLastErrorMsg.reset();
 
-  bool wantRestart;
+  AccelerationFallback fallback;
   {
     // Collect the gfxVar updates into a single message.
     gfxVarsCollectUpdates collect;
 
     // Disable WebRender
-    wantRestart = FallbackFromAcceleration(aError, aMsg);
-    GPUPROCESS_LOG("Falling back from WebRender, error {}, want GPU process {}",
-                   fmt::enums::format_as(aError), wantRestart);
+    fallback = FallbackFromAcceleration(aError, aMsg);
+    GPUPROCESS_LOG("Falling back from WebRender, error {}, GPU process {}",
+                   fmt::enums::format_as(aError),
+                   fmt::enums::format_as(fallback));
     gfxVars::SetUseWebRenderDCompVideoHwOverlayWin(false);
     gfxVars::SetUseWebRenderDCompVideoSwOverlayWin(false);
   }
@@ -776,7 +777,8 @@ void GPUProcessManager::DisableWebRenderConfig(wr::WebRenderError aError,
   // updated the gfxVars, we call GPUChild::EnsureGPUReady to force us to wait
   // for the update to be processed before creating new compositor sessions.
   // Otherwise we risk them being out of sync with the content/parent processes.
-  if (wantRestart && mProcess && mGPUChild) {
+  if (fallback == AccelerationFallback::KeepGPUProcess && mProcess &&
+      mGPUChild) {
     mUnstableProcessAttempts = 1;
     mGPUChild->EnsureGPUReady(/* aForceSync */ true);
   }

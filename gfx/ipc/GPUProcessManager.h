@@ -54,6 +54,7 @@ class UtilityMediaServiceChild;
 }  // namespace ipc
 namespace gfx {
 
+enum class AccelerationFallback : uint8_t;
 class GPUChild;
 class GPUProcessListener;
 class PVRManagerChild;
@@ -305,8 +306,8 @@ class GPUProcessManager final : public GPUProcessHost::Listener {
   // process, but only if aAllowRestart is also true.
   bool MaybeDisableGPUProcess(const char* aMessage, bool aAllowRestart);
 
-  bool FallbackFromAcceleration(wr::WebRenderError aError,
-                                const nsCString& aMsg);
+  AccelerationFallback FallbackFromAcceleration(wr::WebRenderError aError,
+                                                const nsCString& aMsg);
 
   // Crashes the parent process if we are disabling the GPU process and we
   // ever once had a stable GPU process. This is to avoid fallback into the
