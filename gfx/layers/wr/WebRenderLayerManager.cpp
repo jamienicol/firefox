@@ -4,6 +4,8 @@
 
 #include "WebRenderLayerManager.h"
 
+#include <algorithm>
+
 #include "GeckoProfiler.h"
 #include "LayerUserData.h"
 #include "WebRenderCanvasRenderer.h"
@@ -14,13 +16,16 @@
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/ViewTransition.h"
 #include "mozilla/gfx/DrawEventRecorder.h"
+#include "mozilla/gfx/GPUProcessManager.h"
 #include "mozilla/layers/APZTestData.h"
 #include "mozilla/layers/CompositorBridgeChild.h"
+#include "mozilla/layers/CompositorManagerChild.h"
 #include "mozilla/layers/StackingContextHelper.h"
 #include "mozilla/layers/TextureClient.h"
 #include "mozilla/layers/TransactionIdAllocator.h"
 #include "mozilla/layers/WebRenderBridgeChild.h"
 #include "nsDisplayList.h"
+#include "nsITimer.h"
 #include "nsLayoutUtils.h"
 
 #ifdef XP_WIN
@@ -124,8 +129,41 @@ bool WebRenderLayerManager::Initialize(
 RefPtr<WebRenderLayerManager::InitializationPromise>
 WebRenderLayerManager::InitializeAsync() {
   auto promise = MakeRefPtr<InitializationPromise::Private>(__func__);
+  nsCOMPtr<nsITimer> timer;
+#ifndef DEBUG
+  // The channel's synchronous reply timeout no longer covers renderer startup.
+  if (XRE_IsParentProcess()) {
+    RefPtr<CompositorManagerChild> manager =
+        CompositorManagerChild::GetInstance();
+    const int32_t timeout =
+        StaticPrefs::layers_gpu_process_ipc_reply_timeout_ms_AtStartup();
+    if (manager && !manager->SameProcess() && timeout > 0) {
+      NS_NewTimerWithCallback(
+          getter_AddRefs(timer),
+          [manager, self = RefPtr{this}](nsITimer*) {
+            if (!self->IsDestroyed() && self->WrBridge()->IPCOpen() &&
+                manager == CompositorManagerChild::GetInstance() &&
+                manager->CanSend()) {
+              if (auto* gpm = gfx::GPUProcessManager::Get()) {
+                gfxCriticalNote
+                    << "GPU process timed out initializing WebRender";
+                gpm->KillProcess(/* aGenerateMinidump */ true);
+              }
+            }
+          },
+          std::max(
+              timeout,
+              StaticPrefs::
+                  layers_gpu_process_extend_ipc_reply_timeout_ms_AtStartup()),
+          nsITimer::TYPE_ONE_SHOT, "WebRenderLayerManager::InitializeAsync"_ns);
+    }
+  }
+#endif
   WrBridge()->SendWaitForInitialization(
-      [self = RefPtr{this}, promise](auto&& aResult) {
+      [self = RefPtr{this}, promise, timer](auto&& aResult) {
+        if (timer) {
+          timer->Cancel();
+        }
         auto& [identifier, idNamespace, error] = aResult;
         if (!self->WrBridge()->IPCOpen() || self->IsDestroyed()) {
           promise->Reject(nsCString(), __func__);
@@ -135,7 +173,10 @@ WebRenderLayerManager::InitializeAsync() {
           promise->Reject(std::move(error), __func__);
         }
       },
-      [promise](mozilla::ipc::ResponseRejectReason) {
+      [promise, timer](mozilla::ipc::ResponseRejectReason) {
+        if (timer) {
+          timer->Cancel();
+        }
         promise->Reject(nsCString(), __func__);
       });
   return promise;
