@@ -1089,6 +1089,9 @@ class LayerViewSupport final
   bool mRequestedNewSurface = false;
 
   Maybe<uint32_t> mDefaultClearColor;
+  int32_t mFixedBottomOffset = 0;
+  bool mLayerUpdateNotificationsEnabled = false;
+  Maybe<int32_t> mPendingToolbarMessage;
 
   struct CaptureRequest {
     explicit CaptureRequest() : mResult(nullptr) {}
@@ -1221,6 +1224,16 @@ class LayerViewSupport final
 
     if (mDefaultClearColor) {
       mUiCompositorControllerChild->SetDefaultClearColor(*mDefaultClearColor);
+    }
+
+    if (mFixedBottomOffset) {
+      mUiCompositorControllerChild->SetFixedBottomOffset(mFixedBottomOffset);
+    }
+    if (mLayerUpdateNotificationsEnabled) {
+      mUiCompositorControllerChild->EnableLayerUpdateNotifications(true);
+    }
+    if (mPendingToolbarMessage) {
+      SendToolbarAnimatorMessage(mPendingToolbarMessage.extract());
     }
 
     if (!mCapturePixelsResults.empty() &&
@@ -1605,6 +1618,7 @@ class LayerViewSupport final
     if (RefPtr<nsThread> uiThread = GetAndroidUiThread()) {
       uiThread->Dispatch(NS_NewRunnableFunction(
           "LayerViewSupport::SetFixedBottomOffset", [this, offset = aOffset] {
+            mFixedBottomOffset = offset;
             if (mUiCompositorControllerChild) {
               mUiCompositorControllerChild->SetFixedBottomOffset(offset);
             }
@@ -1614,6 +1628,7 @@ class LayerViewSupport final
 
   void SendToolbarAnimatorMessage(int32_t aMessage) {
     if (!mUiCompositorControllerChild) {
+      mPendingToolbarMessage = Some(aMessage);
       return;
     }
 
@@ -1810,6 +1825,7 @@ class LayerViewSupport final
 
   void EnableLayerUpdateNotifications(bool aEnable) {
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
+    mLayerUpdateNotificationsEnabled = aEnable;
     if (mUiCompositorControllerChild) {
       mUiCompositorControllerChild->EnableLayerUpdateNotifications(aEnable);
     }
