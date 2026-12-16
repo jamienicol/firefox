@@ -484,6 +484,15 @@ void PuppetWidget::UpdateZoomConstraints(
     const uint32_t& aPresShellId, const ScrollableLayerGuid::ViewID& aViewId,
     const Maybe<ZoomConstraints>& aConstraints) {
   if (mBrowserChild) {
+    if (mBrowserChild->IsWaitingForLayerManager()) {
+      if (aConstraints) {
+        mInitialZoomConstraints = Some(
+            InitialZoomConstraints(aPresShellId, aViewId, aConstraints.ref()));
+      } else {
+        mInitialZoomConstraints.reset();
+      }
+      return;
+    }
     mBrowserChild->DoUpdateZoomConstraints(aPresShellId, aViewId, aConstraints);
   }
 }
@@ -528,28 +537,30 @@ WindowRenderer* PuppetWidget::GetWindowRenderer() {
   return mWindowRenderer;
 }
 
-bool PuppetWidget::CreateRemoteLayerManager(
-    const std::function<bool(WebRenderLayerManager*)>& aInitializeFunc) {
+RefPtr<WebRenderLayerManager> PuppetWidget::CreateRemoteLayerManager() {
   MOZ_ASSERT(mBrowserChild);
   auto* const cbc = CompositorBridgeChild::Get();
   if (!cbc) {
-    return false;
+    return nullptr;
   }
 
   nsCString error;
-  RefPtr<WebRenderLayerManager> lm = WebRenderLayerManager::Create(
+  return WebRenderLayerManager::Create(
       this, cbc, wr::AsPipelineId(mBrowserChild->GetLayersId()), error);
-  if (!lm || !aInitializeFunc(lm)) {
-    return false;
-  }
+}
 
+void PuppetWidget::SetRemoteLayerManager(WebRenderLayerManager* aManager) {
   // Force the old LM to self destruct, otherwise if the reference dangles we
   // could fail to revoke the most recent transaction. We only want to replace
   // it if we successfully create its successor because a partially initialized
   // layer manager is worse than a fully initialized but shutdown layer manager.
   DestroyLayerManager();
-  mWindowRenderer = std::move(lm);
-  return true;
+  mWindowRenderer = aManager;
+  if (mInitialZoomConstraints) {
+    const auto constraints = mInitialZoomConstraints.extract();
+    UpdateZoomConstraints(constraints.mPresShellID, constraints.mViewID,
+                          Some(constraints.mConstraints));
+  }
 }
 
 nsresult PuppetWidget::RequestIMEToCommitComposition(bool aCancel) {
@@ -894,6 +905,9 @@ PuppetWidget::WidgetPaintTask::Run() {
 
 void PuppetWidget::Paint() {
   mWidgetPaintTask.Revoke();
+  if (mBrowserChild && mBrowserChild->IsWaitingForLayerManager()) {
+    return;
+  }
 
   RefPtr<PuppetWidget> strongThis(this);
   if (auto* listener = GetPaintListener()) {
@@ -924,7 +938,8 @@ void PuppetWidget::PerformHapticFeedback(mozilla::HapticFeedbackType aType) {
 bool PuppetWidget::NeedsPaint() {
   // e10s popups are handled by the parent process, so never should be painted
   // here
-  return mVisible;
+  return mVisible &&
+         !(mBrowserChild && mBrowserChild->IsWaitingForLayerManager());
 }
 
 LayoutDeviceIntPoint PuppetWidget::GetChromeOffset() {

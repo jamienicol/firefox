@@ -66,6 +66,7 @@ class APZEventState;
 class AsyncDragMetrics;
 class ImageCompositeNotification;
 class PCompositorBridgeChild;
+class WebRenderLayerManager;
 }  // namespace layers
 
 namespace widget {
@@ -510,6 +511,7 @@ class BrowserChild final : public nsMessageManagerScriptExecutor,
 
   layers::LayersId GetLayersId() { return mLayersId; }
   Maybe<bool> IsLayersConnected() { return mLayersConnected; }
+  bool IsWaitingForLayerManager() const { return !!mPendingLayerManager; }
 
   void DidComposite(mozilla::layers::TransactionId aTransactionId,
                     const TimeStamp& aCompositeStart,
@@ -840,7 +842,10 @@ class BrowserChild final : public nsMessageManagerScriptExecutor,
       const MaybeDiscardedBrowsingContext& aBc, const PrintData& aPrintData,
       RefPtr<BrowsingContext>* aCachedBrowsingContext);
 
-  bool CreateRemoteLayerManager();
+  void CreateRemoteLayerManager(bool aReinitialize);
+  void FinishRemoteLayerManager(layers::WebRenderLayerManager* aManager,
+                                bool aReinitialize);
+  void CancelPendingLayerManager(bool aSync);
 
   nsresult PrepareRequestData(nsIRequest* aRequest, RequestData& aRequestData);
   nsresult PrepareProgressListenerData(nsIWebProgress* aWebProgress,
@@ -863,7 +868,7 @@ class BrowserChild final : public nsMessageManagerScriptExecutor,
   class DelayedDeleteRunnable;
 
   RefPtr<BrowserChildMessageManager> mBrowserChildMessageManager;
-  layers::TextureFactoryIdentifier mTextureFactoryIdentifier;
+  RefPtr<layers::WebRenderLayerManager> mPendingLayerManager;
   RefPtr<nsWebBrowser> mWebBrowser;
   nsCOMPtr<nsIWebNavigation> mWebNav;
   RefPtr<PuppetWidget> mPuppetWidget;
