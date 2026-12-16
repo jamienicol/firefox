@@ -61,6 +61,7 @@ struct PageLoadDomainExtra;
   _(networkType, uint32_t)                     \
   _(androidAppLinkLaunchType, uint32_t)        \
   _(androidAppLinkToNavigationStart, uint32_t) \
+  _(androidContentProcessType, nsCString)      \
   _(androidIsolationCategory, uint32_t)        \
   _(interactionCount, uint32_t)                \
   _(inpLongest, uint32_t)                      \

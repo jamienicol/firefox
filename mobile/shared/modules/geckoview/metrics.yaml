@@ -173,3 +173,21 @@ geckoview:
     data_sensitivity:
       - interaction
     expires: never
+
+  content_process_type:
+    type: string
+    lifetime: application
+    description: |
+      Type of Android service that content processes are launched as, android only.
+      - "privileged": Regular Android service
+      - "isolated": android:isolatedProcess enabled
+      - "zygote": android:useAppZygote enabled (implies android:isolatedProcess)
+    bugs:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2106407
+    data_reviews:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2106407
+    notification_emails:
+      - android-probes@mozilla.com
+    data_sensitivity:
+      - technical
+    expires: never

@@ -6418,6 +6418,10 @@ mozilla::ipc::IPCResult ContentParent::RecvRecordPageLoadEvent(
     isolationCategory = AndroidIsolationCategory::OTHER;
   }
   aPageloadEventData.set_androidIsolationCategory(isolationCategory);
+
+  static const nsCString contentProcessTypeName =
+      java::GeckoProcessType::ContentProcessTypeName()->ToCString();
+  aPageloadEventData.set_androidContentProcessType(contentProcessTypeName);
 #endif
 
   // If the domain information exists, then we need to send it using a special

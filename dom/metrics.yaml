@@ -61,6 +61,7 @@ perf:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2064072
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2085940
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2091707
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2106407
     data_reviews:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=1759744#c5
       - https://bugzilla.mozilla.org/show_bug.cgi?id=1799727#c4
@@ -259,6 +260,13 @@ perf:
           Process isolation category: 0=other, 1=shared_web, 2=site_isolated, 3=coop_isolated
         type: quantity
         unit: integer
+      android_content_process_type:
+        description: |
+          Type of Android service that content processes are launched as, android only.
+          - "privileged": Regular Android service
+          - "isolated": android:isolatedProcess enabled
+          - "zygote": android:useAppZygote enabled (implies android:isolatedProcess)
+        type: string
       interaction_count:
         description: |
           Number of distinct user interactions on the page, per the W3C event

@@ -27,10 +27,12 @@
 #include "mozilla/dom/GeolocationPosition.h"
 #include "mozilla/gfx/Logging.h"
 #include "mozilla/gfx/gfxVars.h"
+#include "mozilla/glean/GeckoviewMetrics.h"
 #include "mozilla/intl/OSPreferences.h"
 #include "mozilla/ipc/GeckoChildProcessHost.h"
 #include "mozilla/java/GeckoAppShellNatives.h"
 #include "mozilla/java/GeckoDragAndDropNatives.h"
+#include "mozilla/java/GeckoProcessTypeWrappers.h"
 #include "mozilla/java/GeckoResultWrappers.h"
 #include "mozilla/java/GeckoThreadNatives.h"
 #include "mozilla/java/XPCOMEventTargetNatives.h"
@@ -404,6 +406,12 @@ nsAppShell::nsAppShell()
     mozilla::widget::GeckoSensorSupport::Init();
 
     java::GeckoThread::SetState(java::GeckoThread::State::JNI_READY());
+
+    // The content process service type is consistent for the lifetime of the
+    // application across all content processes, so we only need to set this
+    // once in the parent.
+    glean::geckoview::content_process_type.Set(
+        java::GeckoProcessType::ContentProcessTypeName()->ToCString());
 
     CreateAndroidUiThread();
   }
