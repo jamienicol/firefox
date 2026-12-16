@@ -1107,12 +1107,14 @@ mozilla::ipc::IPCResult BrowserChild::RecvShow(
 
 mozilla::ipc::IPCResult BrowserChild::RecvInitRendering(
     const layers::LayersId& aLayersId,
-    const CompositorOptions& aCompositorOptions, const bool& aLayersConnected) {
+    const CompositorOptions& aCompositorOptions, const bool& aLayersConnected,
+    const layers::LayersId& aPendingRoot) {
   if (mDestroyed) [[unlikely]] {
     return IPC_OK();
   }
   mLayersConnected = Some(false);
   mLayersConnectRequested = Some(aLayersConnected);
+  mPendingRoot = aPendingRoot;
   InitRenderingState(aLayersId, aCompositorOptions);
   return IPC_OK();
 }
@@ -3227,7 +3229,7 @@ void BrowserChild::InitRenderingState(
 
   MOZ_ASSERT(!mPuppetWidget->HasWindowRenderer() ||
              mPuppetWidget->GetWindowRenderer()->AsFallback());
-  if (mLayersConnectRequested == Some(true)) {
+  if (mLayersConnectRequested == Some(true) && !mPendingRoot.IsValid()) {
     CreateRemoteLayerManager(false);
   }
 
@@ -3239,7 +3241,21 @@ void BrowserChild::InitRenderingState(
   }
 }
 
+mozilla::ipc::IPCResult BrowserChild::RecvCompositorReady(
+    const layers::LayersId& aRoot, const bool& aReinitialize,
+    const bool& aSuccess) {
+  if (mDestroyed || !mPendingRoot.IsValid() || mPendingRoot != aRoot) {
+    return IPC_OK();
+  }
+  mPendingRoot = layers::LayersId{};
+  if (aSuccess && mCompositorOptions) {
+    CreateRemoteLayerManager(aReinitialize);
+  }
+  return IPC_OK();
+}
+
 void BrowserChild::CancelPendingLayerManager(bool aSync) {
+  mPendingRoot = layers::LayersId{};
   if (RefPtr<WebRenderLayerManager> lm = mPendingLayerManager.forget()) {
     lm->DoDestroy(aSync);
   }
@@ -3612,10 +3628,14 @@ void BrowserChild::ReinitRendering() {
   // PLayerTransaction constructor message arrives on the cross-process
   // compositor bridge.
   Maybe<CompositorOptions> options;
-  SendEnsureLayersConnected(&options);
-  if (options) {
+  layers::LayersId pendingRoot{};
+  if (SendEnsureLayersConnected(&options, &pendingRoot) && options &&
+      !mDestroyed) {
     mCompositorOptions = options;
-    CreateRemoteLayerManager(true);
+    mPendingRoot = pendingRoot;
+    if (!mPendingRoot.IsValid()) {
+      CreateRemoteLayerManager(true);
+    }
   }
 }
 

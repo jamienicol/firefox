@@ -817,10 +817,35 @@ BrowserParent::RecvReadyToReplaceRetainedPaintNormalPriority() {
   return RecvReadyToReplaceRetainedPaint();
 }
 
+LayersId BrowserParent::MaybeWaitForCompositor(bool aReinitialize) {
+#ifdef MOZ_WIDGET_ANDROID
+  if (RefPtr<nsIWidget> widget = GetWidget()) {
+    if (auto ready = widget->GetPendingCompositor()) {
+      const auto root = widget->GetLayersId();
+      ready->Then(
+          GetCurrentSerialEventTarget(), __func__,
+          [self = WeakPtr<BrowserParent>(this), root, aReinitialize](
+              const GenericNonExclusivePromise::ResolveOrRejectValue& aResult) {
+            if (self && self->CanSend() && !self->mIsDestroyed) {
+              (void)self->SendCompositorReady(root, aReinitialize,
+                                              aResult.IsResolve());
+            }
+          });
+      return root;
+    }
+  }
+#endif
+  return LayersId{};
+}
+
 mozilla::ipc::IPCResult BrowserParent::RecvEnsureLayersConnected(
-    Maybe<CompositorOptions>* aCompositorOptions) {
+    Maybe<CompositorOptions>* aCompositorOptions, LayersId* aPendingRoot) {
+  *aPendingRoot = LayersId{};
   if (mRemoteLayerTreeOwner.IsInitialized()) {
     mRemoteLayerTreeOwner.EnsureLayersConnected(*aCompositorOptions);
+    if (*aCompositorOptions) {
+      *aPendingRoot = MaybeWaitForCompositor(true);
+    }
   }
   return IPC_OK();
 }
@@ -1050,9 +1075,10 @@ void BrowserParent::InitRendering() {
     }
   }
 
-  (void)SendInitRendering(layersId,
-                          mRemoteLayerTreeOwner.GetCompositorOptions(),
-                          mRemoteLayerTreeOwner.IsLayersConnected());
+  const bool connected = mRemoteLayerTreeOwner.IsLayersConnected();
+  (void)SendInitRendering(
+      layersId, mRemoteLayerTreeOwner.GetCompositorOptions(), connected,
+      connected ? MaybeWaitForCompositor(false) : LayersId{});
 
   RefPtr<nsIWidget> widget = GetTopLevelWidget();
   if (widget) {

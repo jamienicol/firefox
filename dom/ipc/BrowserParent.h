@@ -685,7 +685,7 @@ class BrowserParent final : public PBrowserParent,
                              LayoutDeviceIntRect* aDragRect);
 
   mozilla::ipc::IPCResult RecvEnsureLayersConnected(
-      Maybe<CompositorOptions>* aCompositorOptions);
+      Maybe<CompositorOptions>* aCompositorOptions, LayersId* aPendingRoot);
 
   // LiveResizeListener implementation
   void LiveResizeStarted() override;
@@ -816,6 +816,8 @@ class BrowserParent final : public PBrowserParent,
   typedef nsTHashMap<nsUint64HashKey, WeakPtr<BrowserParent>>
       LayerToBrowserParentTable;
   static StaticAutoPtr<LayerToBrowserParentTable> sLayerToBrowserParentTable;
+
+  LayersId MaybeWaitForCompositor(bool aReinitialize);
 
   static void AddBrowserParentToTable(layers::LayersId aLayersId,
                                       BrowserParent* aBrowserParent);

@@ -340,6 +340,9 @@ void nsIWidget::SetIsTiled(bool aIsTiled) {
 }
 
 void nsIWidget::DestroyCompositor() {
+#ifdef MOZ_WIDGET_ANDROID
+  mCompositorReady.RejectIfExists(NS_ERROR_ABORT, __func__);
+#endif
   RevokeTransactionIdAllocator();
 
   // We release this before releasing the compositor, since it may hold the

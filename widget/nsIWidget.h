@@ -16,6 +16,9 @@
 #include "mozilla/Attributes.h"
 #include "mozilla/EventForwards.h"
 #include "mozilla/Maybe.h"
+#ifdef MOZ_WIDGET_ANDROID
+#  include "mozilla/MozPromise.h"
+#endif
 #include "mozilla/RefPtr.h"
 #include "mozilla/TimeStamp.h"
 #include "mozilla/TouchSwipeState.h"
@@ -1677,8 +1680,8 @@ class nsIWidget : public nsSupportsWeakReference {
     NUMERIC_KEY_PAD = 0x01000000,  // when the key is coming from the keypad
 
     ALL_BITS = CAPS_LOCK | NUM_LOCK | SHIFT_L | SHIFT_R | CTRL_L | CTRL_R |
-               ALT_L | ALT_R | COMMAND_L | COMMAND_R | HELP | ALTGRAPH |
-               FUNCTION | NUMERIC_KEY_PAD
+        ALT_L | ALT_R | COMMAND_L | COMMAND_R | HELP | ALTGRAPH | FUNCTION |
+        NUMERIC_KEY_PAD
   };
 
   /**
@@ -2330,6 +2333,15 @@ class nsIWidget : public nsSupportsWeakReference {
    */
   virtual LayersId GetLayersId() const;
 
+#ifdef MOZ_WIDGET_ANDROID
+  RefPtr<mozilla::GenericNonExclusivePromise> GetPendingCompositor() {
+    if (mCompositorReady.IsEmpty()) {
+      return nullptr;
+    }
+    return mCompositorReady.Ensure(__func__);
+  }
+#endif
+
   /**
    * If this isn't directly compositing to its window surface,
    * return the compositor which is doing that on our behalf.
@@ -2508,6 +2520,10 @@ class nsIWidget : public nsSupportsWeakReference {
   nsIWidgetListener* mPreviouslyAttachedWidgetListener = nullptr;
   RefPtr<WindowRenderer> mWindowRenderer;
   RefPtr<CompositorSession> mCompositorSession;
+#ifdef MOZ_WIDGET_ANDROID
+  mozilla::MozPromiseHolder<mozilla::GenericNonExclusivePromise>
+      mCompositorReady;
+#endif
   RefPtr<CompositorBridgeChild> mCompositorBridgeChild;
 
   mozilla::UniquePtr<mozilla::Mutex> mCompositorVsyncDispatcherLock;

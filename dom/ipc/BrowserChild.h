@@ -260,7 +260,10 @@ class BrowserChild final : public nsMessageManagerScriptExecutor,
   mozilla::ipc::IPCResult RecvInitRendering(
       const layers::LayersId& aLayersId,
       const mozilla::layers::CompositorOptions& aCompositorOptions,
-      const bool& aLayersConnected);
+      const bool& aLayersConnected, const layers::LayersId& aPendingRoot);
+  mozilla::ipc::IPCResult RecvCompositorReady(const layers::LayersId& aRoot,
+                                              const bool& aReinitialize,
+                                              const bool& aSuccess);
 
   mozilla::ipc::IPCResult RecvCompositorOptionsChanged(
       const mozilla::layers::CompositorOptions& aNewOptions);
@@ -511,7 +514,9 @@ class BrowserChild final : public nsMessageManagerScriptExecutor,
 
   layers::LayersId GetLayersId() { return mLayersId; }
   Maybe<bool> IsLayersConnected() { return mLayersConnected; }
-  bool IsWaitingForLayerManager() const { return !!mPendingLayerManager; }
+  bool IsWaitingForLayerManager() const {
+    return mPendingRoot.IsValid() || mPendingLayerManager;
+  }
 
   void DidComposite(mozilla::layers::TransactionId aTransactionId,
                     const TimeStamp& aCompositeStart,
@@ -890,6 +895,7 @@ class BrowserChild final : public nsMessageManagerScriptExecutor,
   // The number of windows which may have ePointerRawUpdate event listener.
   uint32_t mPointerRawUpdateWindowCount = 0;
   layers::LayersId mLayersId;
+  layers::LayersId mPendingRoot{};
   CSSRect mUnscaledOuterRect;
   Maybe<bool> mLayersConnected;
   Maybe<bool> mLayersConnectRequested;
