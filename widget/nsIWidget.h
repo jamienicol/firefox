@@ -1966,6 +1966,9 @@ class nsIWidget : public nsSupportsWeakReference {
   virtual void CreateCompositorVsyncDispatcher();
   virtual void CreateCompositor();
   virtual void CreateCompositor(int aWidth, int aHeight);
+#ifdef MOZ_WIDGET_ANDROID
+  virtual void OnCompositorReady() {}
+#endif
   virtual void SetCompositorWidgetDelegate(CompositorWidgetDelegate*) {}
 
   already_AddRefed<WindowRenderer> CreateFallbackRenderer();
@@ -2600,6 +2603,9 @@ class nsIWidget : public nsSupportsWeakReference {
 #endif
 
  private:
+  void FinishCreatingCompositor(
+      RefPtr<mozilla::layers::WebRenderLayerManager> aLayerManager,
+      const mozilla::layers::CompositorOptions& aOptions);
   already_AddRefed<mozilla::layers::WebRenderLayerManager>
   CreateCompositorSession(int aWidth, int aHeight,
                           mozilla::layers::CompositorOptions* aOptionsOut);

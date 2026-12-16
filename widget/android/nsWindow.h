@@ -273,6 +273,7 @@ class nsWindow final : public nsIWidget {
   static void LogWindow(nsWindow* win, int index, int indent);
 
   void CreateLayerManager();
+  void OnCompositorReady() override;
   void RedrawAll();
 
   void OnSizeChanged(const mozilla::LayoutDeviceIntSize& aSize);

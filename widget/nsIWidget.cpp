@@ -341,7 +341,13 @@ void nsIWidget::SetIsTiled(bool aIsTiled) {
 
 void nsIWidget::DestroyCompositor() {
 #ifdef MOZ_WIDGET_ANDROID
-  mCompositorReady.RejectIfExists(NS_ERROR_ABORT, __func__);
+  if (!mCompositorReady.IsEmpty()) {
+    mCompositorReady.Reject(NS_ERROR_ABORT, __func__);
+    if (mWindowRenderer) {
+      mWindowRenderer->Destroy();
+      mWindowRenderer = nullptr;
+    }
+  }
 #endif
   RevokeTransactionIdAllocator();
 
@@ -1904,8 +1910,7 @@ already_AddRefed<WebRenderLayerManager> nsIWidget::CreateCompositorSession(
 #ifdef MOZ_WIDGET_ANDROID
     // Unconditionally set the compositor as initially paused, as we have not
     // yet had a chance to send the compositor surface to the GPU process. We
-    // will do so shortly once we have returned to nsWindow::CreateLayerManager,
-    // where we will also resume the compositor if required.
+    // will send it and resume if necessary in nsWindow::OnCompositorReady.
     options.SetInitiallyPaused(true);
 #else
     options.SetInitiallyPaused(CompositorInitiallyPaused());
@@ -1924,13 +1929,15 @@ already_AddRefed<WebRenderLayerManager> nsIWidget::CreateCompositorSession(
     RefPtr<WebRenderLayerManager> lm;
     if (mCompositorSession) {
       nsCString error;
-      TextureFactoryIdentifier textureFactoryIdentifier;
       lm = mCompositorSession->GetCompositorBridgeChild()->CreateLayerManager(
           this, wr::AsPipelineId(mCompositorSession->RootLayerTreeId()), error);
-      if (lm) {
-        lm->Initialize(&textureFactoryIdentifier, error);
+#ifndef MOZ_WIDGET_ANDROID
+      TextureFactoryIdentifier identifier;
+      if (lm && !lm->Initialize(&identifier, error)) {
+        lm = nullptr;
       }
-      if (textureFactoryIdentifier.mParentBackend != LayersBackend::LAYERS_WR) {
+#endif
+      if (!lm) {
         retry = true;
         DestroyCompositor();
         // gfxVars::UseDoubleBufferingWithCompositor() is also disabled.
@@ -1946,6 +1953,28 @@ already_AddRefed<WebRenderLayerManager> nsIWidget::CreateCompositorSession(
     }
   } while (true);
 }
+
+#ifdef MOZ_WIDGET_ANDROID
+namespace {
+
+// RemoteLayerTreeOwner needs the bridge to register tabs before we can paint.
+class PendingWindowRenderer final : public FallbackRenderer {
+  NS_INLINE_DECL_REFCOUNTING(PendingWindowRenderer, final)
+
+ public:
+  explicit PendingWindowRenderer(CompositorBridgeChild* aBridge)
+      : mBridge(aBridge) {}
+
+  CompositorBridgeChild* GetCompositorBridgeChild() override { return mBridge; }
+  void Destroy() override { mBridge = nullptr; }
+
+ private:
+  ~PendingWindowRenderer() override = default;
+  RefPtr<CompositorBridgeChild> mBridge;
+};
+
+}  // namespace
+#endif
 
 void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
   // This makes sure that gfxPlatforms gets initialized if it hasn't by now.
@@ -1983,12 +2012,58 @@ void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
     return;
   }
 
+#ifdef MOZ_WIDGET_ANDROID
+  mWindowRenderer = MakeRefPtr<PendingWindowRenderer>(
+      mCompositorSession->GetCompositorBridgeChild());
+  RefPtr<GenericNonExclusivePromise> ready = mCompositorReady.Ensure(__func__);
+  lm->InitializeAsync()->Then(
+      GetCurrentSerialEventTarget(), __func__,
+      [lm, options, ready](const WebRenderLayerManager::InitializationPromise::
+                               ResolveOrRejectValue& aResult) {
+        RefPtr<nsIWidget> widget = lm->GetWidget();
+        if (!widget || widget->GetPendingCompositor() != ready ||
+            !widget->mCompositorSession ||
+            widget->mCompositorSession->GetCompositorBridgeChild() !=
+                lm->GetCompositorBridgeChild()) {
+          return;
+        }
+        if (aResult.IsReject()) {
+          if (aResult.RejectValue().IsEmpty()) {
+            // Actor loss triggers the normal compositor session loss path.
+            return;
+          }
+          widget->DestroyLayerManager();
+          if (auto* gpm = gfx::GPUProcessManager::Get()) {
+            gpm->DisableWebRender(wr::WebRenderError::INITIALIZE,
+                                  aResult.RejectValue());
+            if (widget->mShutdownObserver && !widget->Destroyed()) {
+              widget->GetWindowRenderer();
+            }
+          }
+          return;
+        }
+
+        widget->mWindowRenderer->Destroy();
+        widget->FinishCreatingCompositor(lm, options);
+        if (widget->GetPendingCompositor() == ready) {
+          widget->mCompositorReady.Resolve(true, __func__);
+          widget->OnCompositorReady();
+        }
+      });
+#else
+  FinishCreatingCompositor(std::move(lm), options);
+#endif
+}
+
+void nsIWidget::FinishCreatingCompositor(
+    RefPtr<WebRenderLayerManager> aLayerManager,
+    const CompositorOptions& aOptions) {
   MOZ_ASSERT(mCompositorSession);
   mCompositorBridgeChild = mCompositorSession->GetCompositorBridgeChild();
   SetCompositorWidgetDelegate(
       mCompositorSession->GetCompositorWidgetDelegate());
 
-  if (options.UseAPZ()) {
+  if (aOptions.UseAPZ()) {
     mAPZC = mCompositorSession->GetAPZCTreeManager();
     ConfigureAPZCTreeManager();
   } else {
@@ -2003,7 +2078,7 @@ void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
   }
 
   TextureFactoryIdentifier textureFactoryIdentifier =
-      lm->GetTextureFactoryIdentifier();
+      aLayerManager->GetTextureFactoryIdentifier();
   MOZ_ASSERT(textureFactoryIdentifier.mParentBackend ==
              LayersBackend::LAYERS_WR);
   ImageBridgeChild::IdentifyCompositorTextureHost(textureFactoryIdentifier);
@@ -2011,7 +2086,7 @@ void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
 
   WindowUsesOMTC();
 
-  mWindowRenderer = std::move(lm);
+  mWindowRenderer = std::move(aLayerManager);
 
   // Only track compositors for top-level windows, since other window types
   // may use the basic compositor.  Except on the OS X - see bug 1306383

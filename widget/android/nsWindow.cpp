@@ -2916,7 +2916,7 @@ void nsWindow::RedrawAll() {
 }
 
 RefPtr<UiCompositorControllerChild> nsWindow::GetUiCompositorControllerChild() {
-  return mCompositorSession
+  return mCompositorSession && mCompositorReady.IsEmpty()
              ? mCompositorSession->GetUiCompositorControllerChild()
              : nullptr;
 }
@@ -3261,16 +3261,6 @@ void nsWindow::CreateLayerManager() {
     LayoutDeviceIntRect rect = GetBounds();
     CreateCompositor(rect.Width(), rect.Height());
     if (mWindowRenderer) {
-      if (mLayerViewSupport.IsAttached()) {
-        DispatchToUiThread(
-            "LayerViewSupport::NotifyCompositorCreated",
-            [lvs = mLayerViewSupport,
-             uiCompositorController = GetUiCompositorControllerChild()] {
-              if (auto lvsAccess{lvs.Access()}) {
-                lvsAccess->NotifyCompositorCreated(uiCompositorController);
-              }
-            });
-      }
       return;
     }
   }
@@ -3281,6 +3271,20 @@ void nsWindow::CreateLayerManager() {
     printf_stderr(" -- creating basic, not accelerated\n");
     mWindowRenderer = CreateFallbackRenderer();
   }
+}
+
+void nsWindow::OnCompositorReady() {
+  if (mLayerViewSupport.IsAttached()) {
+    DispatchToUiThread(
+        "LayerViewSupport::NotifyCompositorCreated",
+        [lvs = mLayerViewSupport,
+         uiCompositorController = GetUiCompositorControllerChild()] {
+          if (auto lvsAccess{lvs.Access()}) {
+            lvsAccess->NotifyCompositorCreated(uiCompositorController);
+          }
+        });
+  }
+  RedrawAll();
 }
 
 void nsWindow::NotifyCompositorSessionLost(
@@ -3795,7 +3799,8 @@ bool nsWindow::WidgetPaintsBackground() {
 
 bool nsWindow::NeedsPaint() {
   auto lvs(mLayerViewSupport.Access());
-  if (!lvs || lvs->CompositorPaused() || !GetWindowRenderer()) {
+  if (!lvs || lvs->CompositorPaused() || !GetWindowRenderer() ||
+      !mCompositorReady.IsEmpty()) {
     return false;
   }
 
