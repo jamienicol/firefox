@@ -42,6 +42,28 @@ crash:
     send_in_pings:
     - crash
     type: string
+  android_content_process_type:
+    bugs:
+    - https://bugzilla.mozilla.org/2106407
+    data_reviews:
+    - https://bugzilla.mozilla.org/2106407
+    data_sensitivity:
+    - technical
+    description: 'Type of Android service that content processes are launched as,
+      android only.
+
+      - "privileged": Regular Android service
+
+      - "isolated": android:isolatedProcess enabled
+
+      - "zygote": android:useAppZygote enabled (implies android:isolatedProcess)'
+    expires: never
+    notification_emails:
+    - crash-reporting-wg@mozilla.org
+    - stability@mozilla.org
+    send_in_pings:
+    - crash
+    type: string
   android_cpu_abi:
     bugs:
     - https://bugzilla.mozilla.org/2088913

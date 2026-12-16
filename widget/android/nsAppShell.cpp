@@ -408,10 +408,14 @@ nsAppShell::nsAppShell()
     java::GeckoThread::SetState(java::GeckoThread::State::JNI_READY());
 
     // The content process service type is consistent for the lifetime of the
-    // application across all content processes, so we only need to set this
+    // application across all content processes, so we only need to set these
     // once in the parent.
-    glean::geckoview::content_process_type.Set(
-        java::GeckoProcessType::ContentProcessTypeName()->ToCString());
+    const nsCString contentProcessType =
+        java::GeckoProcessType::ContentProcessTypeName()->ToCString();
+    glean::geckoview::content_process_type.Set(contentProcessType);
+    CrashReporter::RecordAnnotationNSCString(
+        CrashReporter::Annotation::AndroidContentProcessType,
+        contentProcessType);
 
     CreateAndroidUiThread();
   }

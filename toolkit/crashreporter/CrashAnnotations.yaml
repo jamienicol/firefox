@@ -251,6 +251,17 @@ AndroidComponentVersion:
   type: string
   scope: report
 
+AndroidContentProcessType:
+  description: |
+    Type of Android service that content processes are launched as, android only.
+    - "privileged": Regular Android service
+    - "isolated": android:isolatedProcess enabled
+    - "zygote": android:useAppZygote enabled (implies android:isolatedProcess)
+  type: string
+  scope: ping
+  bugs:
+    - 2106407
+
 AppInitDLLs:
   description: >
     List of DLLs loaded when launching any application on Windows, this
