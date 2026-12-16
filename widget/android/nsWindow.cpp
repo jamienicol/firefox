@@ -1084,6 +1084,7 @@ class LayerViewSupport final
   // Set in NotifyCompositorCreated and cleared in
   // NotifyCompositorSessionLost.
   RefPtr<UiCompositorControllerChild> mUiCompositorControllerChild;
+  bool mCompositorSessionLost = false;
   // Whether we have requested a new Surface from the GeckoSession.
   bool mRequestedNewSurface = false;
 
@@ -1216,9 +1217,15 @@ class LayerViewSupport final
       RefPtr<UiCompositorControllerChild> aUiCompositorControllerChild) {
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
     mUiCompositorControllerChild = aUiCompositorControllerChild;
+    mCompositorSessionLost = false;
 
     if (mDefaultClearColor) {
       mUiCompositorControllerChild->SetDefaultClearColor(*mDefaultClearColor);
+    }
+
+    if (!mCapturePixelsResults.empty() &&
+        !mPendingScreenPixelsRequest.Exists()) {
+      DoRequestScreenPixels();
     }
 
     if (!mCompositorPaused) {
@@ -1252,6 +1259,7 @@ class LayerViewSupport final
   void NotifyCompositorSessionLost() {
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
     mUiCompositorControllerChild = nullptr;
+    mCompositorSessionLost = true;
 
     if (mSurfaceControl) {
       // If we are using SurfaceControl then we must set the Surface to null
@@ -1399,8 +1407,6 @@ class LayerViewSupport final
     if (mUiCompositorControllerChild) {
       mUiCompositorControllerChild->Pause();
 
-      mSurface = nullptr;
-      mSurfaceControl = nullptr;
       if (auto window = mWindow.Access()) {
         nsWindow* gkWindow = window->GetNsWindow();
         if (gkWindow) {
@@ -1409,6 +1415,9 @@ class LayerViewSupport final
         }
       }
     }
+
+    mSurface = nullptr;
+    mSurfaceControl = nullptr;
 
     if (auto lock{mWindow.Access()}) {
       mPendingScreenPixelsRequest.DisconnectIfExists();
@@ -1647,7 +1656,7 @@ class LayerViewSupport final
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
     auto result = java::GeckoResult::LocalRef(aResult);
 
-    if (!mUiCompositorControllerChild) {
+    if (mCompositorSessionLost) {
       if (result) {
         if (auto window = mWindow.Access()) {
           result->CompleteExceptionally(
@@ -1665,7 +1674,7 @@ class LayerViewSupport final
           java::sdk::Bitmap::GlobalRef(java::sdk::Bitmap::LocalRef(aTarget)),
           IntRect(aXOffset, aYOffset, aSrcWidth, aSrcHeight),
           IntSize(aOutWidth, aOutHeight)));
-      if (mCapturePixelsResults.size() == 1) {
+      if (mUiCompositorControllerChild && mCapturePixelsResults.size() == 1) {
         DoRequestScreenPixels();
       }
     }
