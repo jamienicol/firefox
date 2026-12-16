@@ -13,7 +13,8 @@
 #include "WindowRenderer.h"
 #include "mozilla/AlreadyAddRefed.h"  // for already_AddRefed
 #include "mozilla/Assertions.h"  // for AssertionConditionType, MOZ_ASSERT, MOZ_ASSERT_HELPER2
-#include "mozilla/Attributes.h"              // for MOZ_NON_OWNING_REF
+#include "mozilla/Attributes.h"  // for MOZ_NON_OWNING_REF
+#include "mozilla/MozPromise.h"
 #include "mozilla/RefPtr.h"                  // for RefPtr
 #include "mozilla/TimeStamp.h"               // for TimeStamp
 #include "mozilla/gfx/Point.h"               // for IntSize
@@ -65,6 +66,9 @@ class WebRenderLayerManager final : public WindowRenderer {
 
   bool Initialize(TextureFactoryIdentifier* aTextureFactoryIdentifier,
                   nsCString& aError);
+
+  using InitializationPromise = MozPromise<Ok, nsCString, false>;
+  RefPtr<InitializationPromise> InitializeAsync();
 
   void Destroy() override;
   bool IsDestroyed() { return mDestroyed; }
@@ -227,7 +231,10 @@ class WebRenderLayerManager final : public WindowRenderer {
   nsIWidget* MOZ_NON_OWNING_REF mWidget;
 
   RefPtr<WebRenderBridgeChild> mWrChild;
-  bool mHasFlushedThisChild;
+  bool mHasFlushedThisChild = false;
+  bool FinishInitialization(const TextureFactoryIdentifier& aIdentifier,
+                            const wr::MaybeIdNamespace& aNamespace,
+                            nsCString& aError);
 
   RefPtr<TransactionIdAllocator> mTransactionIdAllocator;
   TransactionId mLatestTransactionId;

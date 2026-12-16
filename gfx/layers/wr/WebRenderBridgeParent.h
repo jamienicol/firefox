@@ -117,6 +117,9 @@ class WebRenderBridgeParent final : public PWebRenderBridgeParent,
       TextureFactoryIdentifier* aTextureFactoryIdentifier,
       MaybeIdNamespace* aMaybeIdNamespace, nsCString* aError) override;
 
+  mozilla::ipc::IPCResult RecvWaitForInitialization(
+      WaitForInitializationResolver&& aResolve) override;
+
   mozilla::ipc::IPCResult RecvNewCompositable(
       const CompositableHandle& aHandle, const TextureInfo& aInfo) override;
   mozilla::ipc::IPCResult RecvReleaseCompositable(
@@ -540,6 +543,10 @@ class WebRenderBridgeParent final : public PWebRenderBridgeParent,
     wr::IdNamespace mIdNamespace;
   };
   Maybe<LateInit> mLateInit;
+  Maybe<WaitForInitializationResolver> mInitializationResolver;
+  void ResolveInitialization();
+  void GetInitializationResult(TextureFactoryIdentifier* aIdentifier,
+                               MaybeIdNamespace* aNamespace, nsCString* aError);
 
   // mActiveAnimations is used to avoid leaking animations when
   // WebRenderBridgeParent is destroyed abnormally and Tab move between
