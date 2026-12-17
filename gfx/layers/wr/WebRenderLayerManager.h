@@ -13,7 +13,8 @@
 #include "WindowRenderer.h"
 #include "mozilla/AlreadyAddRefed.h"  // for already_AddRefed
 #include "mozilla/Assertions.h"  // for AssertionConditionType, MOZ_ASSERT, MOZ_ASSERT_HELPER2
-#include "mozilla/Attributes.h"              // for MOZ_NON_OWNING_REF
+#include "mozilla/Attributes.h"  // for MOZ_NON_OWNING_REF
+#include "mozilla/MozPromise.h"
 #include "mozilla/RefPtr.h"                  // for RefPtr
 #include "mozilla/TimeStamp.h"               // for TimeStamp
 #include "mozilla/gfx/Point.h"               // for IntSize
@@ -62,6 +63,15 @@ class WebRenderLayerManager final : public WindowRenderer {
       nsIWidget* aWidget, PCompositorBridgeChild* aCBChild,
       wr::PipelineId aPipelineId, nsCString& aError);
   static bool Connect(WebRenderBridgeChild* aBridge, nsCString& aError);
+  struct ConnectionError {
+    enum class Reason { ActorClosed, InitializationFailed };
+    Reason mReason;
+    nsCString mMessage;
+  };
+  using ConnectionPromise = MozPromise<Ok, ConnectionError, true>;
+  static RefPtr<ConnectionPromise> ConnectAsync(
+      RefPtr<WebRenderBridgeChild> aBridge);
+  static bool UseAsyncInitialization();
   static RefPtr<WebRenderLayerManager> Create(
       nsIWidget* aWidget, RefPtr<WebRenderBridgeChild> aConnectedBridge);
 

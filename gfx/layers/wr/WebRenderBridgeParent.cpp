@@ -463,6 +463,7 @@ void WebRenderBridgeParent::FinishInitialization(
   // all.
   mBoolParameterBits = ~gfxVars::WebRenderBoolParameters();
   UpdateBoolParameters();
+  ResolveInitialization();
 }
 
 void WebRenderBridgeParent::FinishInitializationError(nsCString&& aError) {
@@ -480,6 +481,7 @@ void WebRenderBridgeParent::FinishInitializationError(nsCString&& aError) {
   mWidget = nullptr;
   mDestroyed = true;
   mInitError = std::move(aError);
+  ResolveInitialization();
 #ifdef MOZ_WIDGET_ANDROID
   if (mScreenPixelsRequest) {
     mScreenPixelsRequest->mPromise->Reject(NS_ERROR_ABORT, __func__);
@@ -515,24 +517,53 @@ CompositorVsyncScheduler* WebRenderBridgeParent::CompositorScheduler() {
 mozilla::ipc::IPCResult WebRenderBridgeParent::RecvEnsureConnected(
     TextureFactoryIdentifier* aTextureFactoryIdentifier,
     MaybeIdNamespace* aMaybeIdNamespace, nsCString* aError) {
-  if (!EnsureInitialized()) {
-    *aTextureFactoryIdentifier =
-        TextureFactoryIdentifier(LayersBackend::LAYERS_NONE);
-    *aMaybeIdNamespace = Nothing();
+  EnsureInitialized();
+  GetInitializationResult(aTextureFactoryIdentifier, aMaybeIdNamespace, aError);
+  return IPC_OK();
+}
+
+mozilla::ipc::IPCResult WebRenderBridgeParent::RecvWaitForInitialization(
+    WaitForInitializationResolver&& aResolve) {
+  if (mInitializationResolver) {
+    return IPC_FAIL(this, "Already waiting for initialization");
+  }
+  mInitializationResolver.emplace(std::move(aResolve));
+  if (mLateInit || mDestroyed) {
+    ResolveInitialization();
+  }
+  return IPC_OK();
+}
+
+void WebRenderBridgeParent::ResolveInitialization() {
+  if (!mInitializationResolver) {
+    return;
+  }
+  TextureFactoryIdentifier identifier;
+  MaybeIdNamespace idNamespace;
+  nsCString error;
+  GetInitializationResult(&identifier, &idNamespace, &error);
+  auto resolve = mInitializationResolver.extract();
+  resolve({identifier, idNamespace, error});
+}
+
+void WebRenderBridgeParent::GetInitializationResult(
+    TextureFactoryIdentifier* aIdentifier, MaybeIdNamespace* aNamespace,
+    nsCString* aError) {
+  if (mDestroyed) {
+    *aIdentifier = TextureFactoryIdentifier(LayersBackend::LAYERS_NONE);
+    *aNamespace = Nothing();
     if (mInitError.IsEmpty()) {
       // Got destroyed after we initialized but before the handshake finished?
       aError->AssignLiteral("FEATURE_FAILURE_WEBRENDER_INITIALIZE_RACE");
     } else {
-      *aError = std::move(mInitError);
+      *aError = mInitError;
     }
-    return IPC_OK();
+    return;
   }
 
   MOZ_ASSERT(mLateInit->mIdNamespace.mHandle != 0);
-  *aTextureFactoryIdentifier = GetTextureFactoryIdentifier();
-  *aMaybeIdNamespace = Some(mLateInit->mIdNamespace);
-
-  return IPC_OK();
+  *aIdentifier = GetTextureFactoryIdentifier();
+  *aNamespace = Some(mLateInit->mIdNamespace);
 }
 
 mozilla::ipc::IPCResult WebRenderBridgeParent::RecvShutdown() {

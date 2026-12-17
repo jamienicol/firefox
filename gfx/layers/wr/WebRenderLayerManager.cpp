@@ -4,23 +4,29 @@
 
 #include "WebRenderLayerManager.h"
 
+#include <algorithm>
+
 #include "GeckoProfiler.h"
 #include "LayerUserData.h"
 #include "WebRenderCanvasRenderer.h"
 #include "mozilla/PerfStats.h"
 #include "mozilla/StaticPrefs_apz.h"
+#include "mozilla/StaticPrefs_gfx.h"
 #include "mozilla/StaticPrefs_layers.h"
 #include "mozilla/dom/BrowserChild.h"
 #include "mozilla/dom/Document.h"
 #include "mozilla/dom/ViewTransition.h"
 #include "mozilla/gfx/DrawEventRecorder.h"
+#include "mozilla/gfx/GPUProcessManager.h"
 #include "mozilla/layers/APZTestData.h"
 #include "mozilla/layers/CompositorBridgeChild.h"
+#include "mozilla/layers/CompositorManagerChild.h"
 #include "mozilla/layers/StackingContextHelper.h"
 #include "mozilla/layers/TextureClient.h"
 #include "mozilla/layers/TransactionIdAllocator.h"
 #include "mozilla/layers/WebRenderBridgeChild.h"
 #include "nsDisplayList.h"
+#include "nsITimer.h"
 #include "nsLayoutUtils.h"
 
 #ifdef XP_WIN
@@ -117,6 +123,77 @@ bool WebRenderLayerManager::Connect(WebRenderBridgeChild* aBridge,
 
   return FinishConnection(aBridge, textureFactoryIdentifier, idNamespace,
                           aError);
+}
+
+bool WebRenderLayerManager::UseAsyncInitialization() {
+#ifdef MOZ_WIDGET_ANDROID
+  return StaticPrefs::gfx_webrender_async_initialization_AtStartup();
+#else
+  return false;
+#endif
+}
+
+RefPtr<WebRenderLayerManager::ConnectionPromise>
+WebRenderLayerManager::ConnectAsync(RefPtr<WebRenderBridgeChild> aBridge) {
+  auto promise = MakeRefPtr<ConnectionPromise::Private>(__func__);
+  nsCOMPtr<nsITimer> timer;
+#ifndef DEBUG
+  // The channel's synchronous reply timeout no longer covers renderer startup.
+  if (XRE_IsParentProcess()) {
+    RefPtr<CompositorManagerChild> manager =
+        CompositorManagerChild::GetInstance();
+    const int32_t timeout =
+        StaticPrefs::layers_gpu_process_ipc_reply_timeout_ms_AtStartup();
+    if (manager && !manager->SameProcess() && timeout > 0) {
+      NS_NewTimerWithCallback(
+          getter_AddRefs(timer),
+          [manager, aBridge](nsITimer*) {
+            if (aBridge->IPCOpen() &&
+                manager == CompositorManagerChild::GetInstance() &&
+                manager->CanSend()) {
+              if (auto* gpm = gfx::GPUProcessManager::Get()) {
+                gfxCriticalNote
+                    << "GPU process timed out initializing WebRender";
+                gpm->KillProcess(/* aGenerateMinidump */ true);
+              }
+            }
+          },
+          std::max(
+              timeout,
+              StaticPrefs::
+                  layers_gpu_process_extend_ipc_reply_timeout_ms_AtStartup()),
+          nsITimer::TYPE_ONE_SHOT, "WebRenderLayerManager::ConnectAsync"_ns);
+    }
+  }
+#endif
+  aBridge->SendWaitForInitialization(
+      [aBridge, promise, timer](auto&& aResult) {
+        if (timer) {
+          timer->Cancel();
+        }
+        auto& [identifier, idNamespace, error] = aResult;
+        if (!aBridge->IPCOpen()) {
+          promise->Reject(
+              ConnectionError{ConnectionError::Reason::ActorClosed, {}},
+              __func__);
+        } else if (FinishConnection(aBridge, identifier, idNamespace, error)) {
+          promise->Resolve(Ok{}, __func__);
+        } else {
+          promise->Reject(
+              ConnectionError{ConnectionError::Reason::InitializationFailed,
+                              std::move(error)},
+              __func__);
+        }
+      },
+      [promise, timer](mozilla::ipc::ResponseRejectReason) {
+        if (timer) {
+          timer->Cancel();
+        }
+        promise->Reject(
+            ConnectionError{ConnectionError::Reason::ActorClosed, {}},
+            __func__);
+      });
+  return promise;
 }
 
 bool WebRenderLayerManager::FinishConnection(

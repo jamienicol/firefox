@@ -8485,6 +8485,11 @@
   value: false
   mirror: once
 
+- name: gfx.webrender.async-initialization
+  type: bool
+  value: false
+  mirror: once
+
 # Whether to use the WebRender hardware backend
 - name: gfx.webrender.all
   type: bool
