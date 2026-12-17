@@ -56,6 +56,7 @@
 #include "mozilla/layers/IAPZCTreeManager.h"
 #include "mozilla/layers/ImageBridgeChild.h"
 #include "mozilla/layers/InputAPZContext.h"
+#include "mozilla/layers/LayerTreeLog.h"
 #include "mozilla/layers/TouchActionHelper.h"
 #include "mozilla/layers/WebRenderBridgeChild.h"
 #include "mozilla/layers/WebRenderLayerManager.h"
@@ -342,6 +343,13 @@ void nsIWidget::SetIsTiled(bool aIsTiled) {
 
 void nsIWidget::DestroyCompositor() {
   RevokeTransactionIdAllocator();
+
+#ifdef MOZ_WIDGET_ANDROID
+  if (mPendingWrBridge) {
+    mPendingWrBridge->Destroy(/* aIsSync */ false);
+    mPendingWrBridge = nullptr;
+  }
+#endif
 
   // We release this before releasing the compositor, since it may hold the
   // last reference to our ClientLayerManager. ClientLayerManager's dtor can
@@ -1943,6 +1951,26 @@ already_AddRefed<WebRenderBridgeChild> nsIWidget::CreateCompositorSession(
 }
 
 void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
+  CreateCompositorInternal(aWidth, aHeight, /* aDeferConnection */ false);
+}
+
+void nsIWidget::CreateCompositorInternal(int aWidth, int aHeight,
+                                         bool aDeferConnection) {
+  // Don't start or finish a compositor after the shutdown notification.
+  if (!mShutdownObserver) {
+    return;
+  }
+
+#ifdef MOZ_WIDGET_ANDROID
+  if (mPendingWrBridge) {
+    MOZ_ASSERT(!aDeferConnection);
+    if (auto lm = ConnectWebRenderBridge(std::move(mPendingWrBridge))) {
+      PublishWindowRenderer(std::move(lm));
+      return;
+    }
+  }
+#endif
+
   // This makes sure that gfxPlatforms gets initialized if it hasn't by now.
   gfxPlatform::GetPlatform();
 
@@ -1960,12 +1988,6 @@ void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
   // Recreating this is tricky, as we may still have an old and we need
   // to make sure it's properly destroyed by calling DestroyCompositor!
 
-  // If we've already received a shutdown notification, don't try
-  // create a new compositor.
-  if (!mShutdownObserver) {
-    return;
-  }
-
   // The controller thread must be configured before the compositor
   // session is created, so that the APZ bridge runs on the right
   // thread.
@@ -1979,6 +2001,14 @@ void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
       return;
     }
 
+#ifdef MOZ_WIDGET_ANDROID
+    if (aDeferConnection && !mCompositorSession->GetInProcessBridge()) {
+      mPendingWrBridge = std::move(bridge);
+      ConfigureCompositorSession(options);
+      return;
+    }
+#endif
+
     if (auto lm = ConnectWebRenderBridge(std::move(bridge))) {
       ConfigureCompositorSession(options);
       PublishWindowRenderer(std::move(lm));
@@ -1990,8 +2020,12 @@ void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
 RefPtr<WebRenderLayerManager> nsIWidget::ConnectWebRenderBridge(
     RefPtr<WebRenderBridgeChild> aBridge) {
   nsCString error;
+  const auto start = TimeStamp::Now();
   auto lm = mCompositorSession->GetCompositorBridgeChild()->CreateLayerManager(
       this, std::move(aBridge), error);
+  LAYERTREE_LOG("Root {:x} WebRender connection took {:.3f} ms, success {}",
+                mCompositorSession->RootLayerTreeId(),
+                (TimeStamp::Now() - start).ToMilliseconds(), !!lm);
   if (!lm) {
     DestroyCompositor();
     gfx::GPUProcessManager::Get()->DisableWebRender(
