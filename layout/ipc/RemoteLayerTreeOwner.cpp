@@ -128,16 +128,18 @@ void RemoteLayerTreeOwner::EnsureLayersConnected(
     Maybe<CompositorOptions>& aCompositorOptions) {
   auto widget = GetEmbeddingWidget(mBrowserParent);
   auto [compositor, rootId] = GetWidgetCompositor(widget);
-  if (!compositor) {
+  if (compositor && compositor->SendNotifyChildRecreated(
+                        mLayersId, GetEmbedderLayersId(mBrowserParent, rootId),
+                        &mCompositorOptions)) {
+    mLayersConnected = true;
+    aCompositorOptions = Some(mCompositorOptions);
+  } else {
+    mLayersConnected = false;
+    mAttachedRootId = LayersId{};
     aCompositorOptions = Nothing();
-    return;
   }
-
-  mLayersConnected = compositor->SendNotifyChildRecreated(
-      mLayersId, GetEmbedderLayersId(mBrowserParent, rootId),
-      &mCompositorOptions);
-  LAYERTREE_LOG("Layer tree {:x} reconnected {}", mLayersId, mLayersConnected);
-  aCompositorOptions = Some(mCompositorOptions);
+  LAYERTREE_LOG("Layer tree {:x} reconnected {}", mLayersId,
+                IsLayersConnected());
 }
 
 bool RemoteLayerTreeOwner::AttachWindowRenderer() {

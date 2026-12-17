@@ -3565,8 +3565,7 @@ void BrowserChild::ReinitRendering() {
   // PLayerTransaction constructor message arrives on the cross-process
   // compositor bridge.
   Maybe<CompositorOptions> options;
-  SendEnsureLayersConnected(&options);
-  if (options) {
+  if (SendEnsureLayersConnected(&options) && options) {
     mCompositorOptions = options;
     success = CreateRemoteLayerManager();
   }
@@ -3574,6 +3573,9 @@ void BrowserChild::ReinitRendering() {
   LAYERTREE_LOG("BrowserChild layer tree {:x} reinitialized, connected {}",
                 mLayersId, success);
   if (!success) {
+    if (!mDestroyed) {
+      mLayersConnected = Some(false);
+    }
     NS_WARNING("failed to recreate layer manager");
     return;
   }
