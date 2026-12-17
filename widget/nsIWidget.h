@@ -1248,6 +1248,8 @@ class nsIWidget : public nsSupportsWeakReference {
    */
   virtual WindowRenderer* GetWindowRenderer();
 
+  RefPtr<mozilla::layers::CompositorBridgeChild> EnsureCompositorBridge();
+
   /**
    * Returns whether there's an existing window renderer.
    */

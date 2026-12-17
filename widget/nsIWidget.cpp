@@ -2038,6 +2038,14 @@ bool nsIWidget::ShouldUseOffMainThreadCompositing() {
   return gfxPlatform::UsesOffMainThreadCompositing();
 }
 
+RefPtr<CompositorBridgeChild> nsIWidget::EnsureCompositorBridge() {
+  if (!mCompositorSession) {
+    GetWindowRenderer();
+  }
+  return mCompositorSession ? mCompositorSession->GetCompositorBridgeChild()
+                            : nullptr;
+}
+
 WindowRenderer* nsIWidget::GetWindowRenderer() {
   if (!mWindowRenderer) {
     if (!mShutdownObserver) {

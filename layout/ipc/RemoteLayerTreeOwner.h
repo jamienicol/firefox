@@ -20,6 +20,10 @@ namespace dom {
 class BrowserParent;
 }  // namespace dom
 
+namespace layers {
+class CompositorBridgeChild;
+}  // namespace layers
+
 namespace layout {
 
 /**
@@ -60,7 +64,7 @@ class RemoteLayerTreeOwner final {
   CompositorOptions mCompositorOptions;
 
   dom::BrowserParent* mBrowserParent;
-  RefPtr<WindowRenderer> mWindowRenderer;
+  RefPtr<layers::CompositorBridgeChild> mCompositorBridge;
 
   bool mInitialized;
   // A flag that indicates whether or not the compositor knows about the

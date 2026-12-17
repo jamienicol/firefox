@@ -4,7 +4,6 @@
 
 #include "RemoteLayerTreeOwner.h"
 
-#include "WindowRenderer.h"
 #include "base/basictypes.h"
 #include "mozilla/PresShell.h"
 #include "mozilla/dom/BrowserParent.h"
@@ -32,22 +31,6 @@ using namespace mozilla::layers;
 namespace mozilla {
 namespace layout {
 
-static already_AddRefed<WindowRenderer> GetWindowRenderer(
-    BrowserParent* aBrowserParent) {
-  RefPtr<WindowRenderer> renderer;
-  if (Element* element = aBrowserParent->GetOwnerElement()) {
-    renderer = nsContentUtils::WindowRendererForContent(element);
-    if (renderer) {
-      return renderer.forget();
-    }
-    renderer = nsContentUtils::WindowRendererForDocument(element->OwnerDoc());
-    if (renderer) {
-      return renderer.forget();
-    }
-  }
-  return nullptr;
-}
-
 RemoteLayerTreeOwner::RemoteLayerTreeOwner()
     : mLayersId{0},
       mBrowserParent(nullptr),
@@ -60,7 +43,7 @@ RemoteLayerTreeOwner::~RemoteLayerTreeOwner() = default;
 // document's LayersId if aBrowserParent is a nested remote frame, or the
 // LayersId of the chrome window hosting it otherwise. The latter only exists
 // once that window's widget has a CompositorSession, so callers must have
-// obtained its WindowRenderer first.
+// created its compositor session first.
 static LayersId GetEmbedderLayersId(BrowserParent* aBrowserParent) {
   if (WindowGlobalParent* embedderWindow =
           aBrowserParent->GetBrowsingContext()->GetParentWindowContext()) {
@@ -80,11 +63,9 @@ bool RemoteLayerTreeOwner::Initialize(BrowserParent* aBrowserParent) {
   }
 
   mBrowserParent = aBrowserParent;
-  // Note that this may be what creates the embedding widget's
-  // CompositorSession, which GetEmbedderLayersId() below relies on.
-  RefPtr<WindowRenderer> renderer = GetWindowRenderer(mBrowserParent);
-  PCompositorBridgeChild* compositor =
-      renderer ? renderer->GetCompositorBridgeChild() : nullptr;
+  RefPtr<nsIWidget> widget = mBrowserParent->GetWidget();
+  RefPtr<CompositorBridgeChild> compositor =
+      widget ? widget->EnsureCompositorBridge() : nullptr;
   mTabChildID = mBrowserParent->Manager()->ChildID();
 
   // Our remote frame will push layers updates to the compositor,
@@ -93,6 +74,9 @@ bool RemoteLayerTreeOwner::Initialize(BrowserParent* aBrowserParent) {
   mLayersConnected = gpm->AllocateAndConnectLayerTreeId(
       compositor, mTabChildID, GetEmbedderLayersId(mBrowserParent), &mLayersId,
       &mCompositorOptions);
+  if (mLayersConnected) {
+    mCompositorBridge = std::move(compositor);
+  }
   LAYERTREE_LOG("Layer tree {:x} for content {} initialized, connected {}",
                 mLayersId, mBrowserParent->Manager()->ChildID(),
                 mLayersConnected);
@@ -110,40 +94,44 @@ void RemoteLayerTreeOwner::Destroy() {
   }
 
   mBrowserParent = nullptr;
-  mWindowRenderer = nullptr;
+  mCompositorBridge = nullptr;
 }
 
 void RemoteLayerTreeOwner::EnsureLayersConnected(
     Maybe<CompositorOptions>& aCompositorOptions) {
-  RefPtr<WindowRenderer> renderer = GetWindowRenderer(mBrowserParent);
-  if (!renderer || !renderer->GetCompositorBridgeChild()) {
+  RefPtr<nsIWidget> widget = mBrowserParent->GetWidget();
+  mCompositorBridge = widget ? widget->EnsureCompositorBridge() : nullptr;
+  if (!mCompositorBridge) {
+    mLayersConnected = false;
     aCompositorOptions = Nothing();
     return;
   }
 
-  mLayersConnected =
-      renderer->GetCompositorBridgeChild()->SendNotifyChildRecreated(
-          mLayersId, GetEmbedderLayersId(mBrowserParent), &mCompositorOptions);
+  mLayersConnected = mCompositorBridge->SendNotifyChildRecreated(
+      mLayersId, GetEmbedderLayersId(mBrowserParent), &mCompositorOptions);
   LAYERTREE_LOG("Layer tree {:x} reconnected {}", mLayersId, mLayersConnected);
-  aCompositorOptions = Some(mCompositorOptions);
+  if (mLayersConnected) {
+    aCompositorOptions = Some(mCompositorOptions);
+  } else {
+    mCompositorBridge = nullptr;
+    aCompositorOptions = Nothing();
+  }
 }
 
 bool RemoteLayerTreeOwner::AttachWindowRenderer() {
-  RefPtr<WindowRenderer> renderer;
+  RefPtr<nsIWidget> widget;
   if (mBrowserParent) {
-    renderer = GetWindowRenderer(mBrowserParent);
+    widget = mBrowserParent->GetWidget();
   }
-
-  // Perhaps the document containing this frame currently has no presentation?
-  if (renderer && renderer->GetCompositorBridgeChild() &&
-      renderer != mWindowRenderer) {
+  RefPtr<CompositorBridgeChild> bridge =
+      widget ? widget->EnsureCompositorBridge() : nullptr;
+  if (bridge && bridge != mCompositorBridge) {
     LAYERTREE_LOG("Layer tree {:x} moving to another window", mLayersId);
-    mLayersConnected = renderer->GetCompositorBridgeChild()->SendAdoptChild(
-        mLayersId, GetEmbedderLayersId(mBrowserParent));
+    mLayersConnected =
+        bridge->SendAdoptChild(mLayersId, GetEmbedderLayersId(mBrowserParent));
   }
-
-  mWindowRenderer = std::move(renderer);
-  return !!mWindowRenderer;
+  mCompositorBridge = std::move(bridge);
+  return mCompositorBridge || (widget && widget->HasWindowRenderer());
 }
 
 void RemoteLayerTreeOwner::OwnerContentChanged() {
