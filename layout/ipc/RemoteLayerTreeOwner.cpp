@@ -66,10 +66,7 @@ static WidgetCompositor GetWidgetCompositor(nsIWidget* aWidget) {
 }
 
 RemoteLayerTreeOwner::RemoteLayerTreeOwner()
-    : mLayersId{0},
-      mBrowserParent(nullptr),
-      mInitialized(false),
-      mLayersConnected(false) {}
+    : mLayersId{0}, mBrowserParent(nullptr), mInitialized(false) {}
 
 RemoteLayerTreeOwner::~RemoteLayerTreeOwner() = default;
 
@@ -101,12 +98,14 @@ bool RemoteLayerTreeOwner::Initialize(BrowserParent* aBrowserParent) {
   // Our remote frame will push layers updates to the compositor,
   // and we'll keep an indirect reference to that tree.
   GPUProcessManager* gpm = GPUProcessManager::Get();
-  mLayersConnected = gpm->AllocateAndConnectLayerTreeId(
-      compositor, mTabChildID, GetEmbedderLayersId(mBrowserParent, rootId),
-      &mLayersId, &mCompositorOptions);
+  if (gpm->AllocateAndConnectLayerTreeId(
+          compositor, mTabChildID, GetEmbedderLayersId(mBrowserParent, rootId),
+          &mLayersId, &mCompositorOptions)) {
+    mAttachedRootId = rootId;
+  }
   LAYERTREE_LOG("Layer tree {:x} for content {} initialized, connected {}",
                 mLayersId, mBrowserParent->Manager()->ChildID(),
-                mLayersConnected);
+                IsLayersConnected());
 
   mInitialized = true;
   return true;
@@ -131,10 +130,9 @@ void RemoteLayerTreeOwner::EnsureLayersConnected(
   if (compositor && compositor->SendNotifyChildRecreated(
                         mLayersId, GetEmbedderLayersId(mBrowserParent, rootId),
                         &mCompositorOptions)) {
-    mLayersConnected = true;
+    mAttachedRootId = rootId;
     aCompositorOptions = Some(mCompositorOptions);
   } else {
-    mLayersConnected = false;
     mAttachedRootId = LayersId{};
     aCompositorOptions = Nothing();
   }
@@ -145,13 +143,15 @@ void RemoteLayerTreeOwner::EnsureLayersConnected(
 bool RemoteLayerTreeOwner::AttachWindowRenderer() {
   auto widget = GetEmbeddingWidget(mBrowserParent);
   auto [compositor, rootId] = GetWidgetCompositor(widget);
-  if (compositor && rootId != mAttachedRootId) {
+  if (!compositor) {
+    mAttachedRootId = LayersId{};
+  } else if (rootId != mAttachedRootId) {
     LAYERTREE_LOG("Layer tree {:x} moving to another window", mLayersId);
-    mLayersConnected = compositor->SendAdoptChild(
+    const bool sent = compositor->SendAdoptChild(
         mLayersId, GetEmbedderLayersId(mBrowserParent, rootId));
+    mAttachedRootId = sent ? rootId : LayersId{};
   }
 
-  mAttachedRootId = rootId;
   return !!widget;
 }
 

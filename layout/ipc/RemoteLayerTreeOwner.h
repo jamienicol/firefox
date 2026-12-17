@@ -46,7 +46,7 @@ class RemoteLayerTreeOwner final {
   CompositorOptions GetCompositorOptions() const { return mCompositorOptions; }
 
   bool IsInitialized() const { return mInitialized; }
-  bool IsLayersConnected() const { return mLayersConnected; }
+  bool IsLayersConnected() const { return mAttachedRootId.IsValid(); }
 
  private:
   // The GeckoChildID of the remote frame. This is used by the compositor to
@@ -54,19 +54,14 @@ class RemoteLayerTreeOwner final {
   GeckoChildID mTabChildID = kInvalidGeckoChildID;
   // The layers id of the remote frame.
   LayersId mLayersId;
-  // The compositor options for this layers id. This is only meaningful if
-  // the compositor actually knows about this layers id (i.e. when
-  // mLayersConnected is true).
+  // The root that registered this tree or was last sent AdoptChild.
+  LayersId mAttachedRootId;
+  // Only meaningful when IsLayersConnected() is true.
   CompositorOptions mCompositorOptions;
 
   dom::BrowserParent* mBrowserParent;
-  LayersId mAttachedRootId;
 
   bool mInitialized;
-  // A flag that indicates whether or not the compositor knows about the
-  // layers id. In some cases this RemoteLayerTreeOwner is not connected to the
-  // compositor and so this flag is false.
-  bool mLayersConnected;
 };
 
 }  // namespace layout
