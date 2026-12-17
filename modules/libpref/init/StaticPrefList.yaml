@@ -8487,7 +8487,7 @@
 
 - name: gfx.webrender.async-initialization
   type: bool
-  value: false
+  value: @IS_ANDROID@
   mirror: once
 
 # Whether to use the WebRender hardware backend
