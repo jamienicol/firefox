@@ -1073,21 +1073,26 @@ class LayerViewSupport final
     : public GeckoSession::Compositor::Natives<LayerViewSupport> {
   WindowPtr mWindow;
   GeckoSession::Compositor::WeakRef mCompositor;
-  Atomic<bool, ReleaseAcquire> mCompositorPaused;
+  Atomic<bool, ReleaseAcquire> mCompositorPaused{true};
+  Atomic<uint64_t, ReleaseAcquire> mResumedRoot{0};
+  uint64_t mControllerRoot = 0;
   java::sdk::Surface::GlobalRef mSurface;
   java::sdk::SurfaceControl::GlobalRef mSurfaceControl;
-  int32_t mX;
-  int32_t mY;
-  int32_t mWidth;
-  int32_t mHeight;
   // Used to communicate with the gecko compositor from the UI thread.
   // Set in NotifyCompositorCreated and cleared in
   // NotifyCompositorSessionLost.
   RefPtr<UiCompositorControllerChild> mUiCompositorControllerChild;
+  bool mCompositorSessionLost = false;
   // Whether we have requested a new Surface from the GeckoSession.
   bool mRequestedNewSurface = false;
 
-  Maybe<uint32_t> mDefaultClearColor;
+  struct DesiredCompositorState {
+    LayoutDeviceIntRect mBounds;
+    Maybe<uint32_t> mDefaultClearColor;
+    int32_t mFixedBottomOffset = 0;
+    bool mLayerUpdateNotificationsEnabled = false;
+  } mDesired;
+  Maybe<int32_t> mPendingToolbarMessage;
 
   struct CaptureRequest {
     explicit CaptureRequest() : mResult(nullptr) {}
@@ -1153,7 +1158,7 @@ class LayerViewSupport final
 
   LayerViewSupport(WindowPtr aWindow,
                    const GeckoSession::Compositor::LocalRef& aInstance)
-      : mWindow(aWindow), mCompositor(aInstance), mCompositorPaused(true) {
+      : mWindow(aWindow), mCompositor(aInstance) {
 #if defined(DEBUG)
     auto win(mWindow.Access());
     MOZ_ASSERT(!!win);
@@ -1210,48 +1215,62 @@ class LayerViewSupport final
 
   bool CompositorPaused() const { return mCompositorPaused; }
 
-  /// Called from the main thread whenever the compositor has been
-  /// (re)initialized.
-  void NotifyCompositorCreated(
-      RefPtr<UiCompositorControllerChild> aUiCompositorControllerChild) {
-    MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
-    mUiCompositorControllerChild = aUiCompositorControllerChild;
+  bool CompositorResumedFor(layers::LayersId aRoot) const {
+    return aRoot.IsValid() && mResumedRoot == uint64_t(aRoot);
+  }
 
-    if (mDefaultClearColor) {
-      mUiCompositorControllerChild->SetDefaultClearColor(*mDefaultClearColor);
+  /// Called on the UI thread whenever the compositor has been (re)initialized.
+  void NotifyCompositorCreated(
+      RefPtr<UiCompositorControllerChild> aUiCompositorControllerChild,
+      layers::LayersId aRoot) {
+    MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
+    mControllerRoot = uint64_t(aRoot);
+    mResumedRoot = 0;
+    mUiCompositorControllerChild = aUiCompositorControllerChild;
+    mCompositorSessionLost = false;
+
+    if (mDesired.mDefaultClearColor) {
+      mUiCompositorControllerChild->SetDefaultClearColor(
+          *mDesired.mDefaultClearColor);
     }
 
-    if (!mCompositorPaused) {
+    if (mDesired.mFixedBottomOffset) {
+      mUiCompositorControllerChild->SetFixedBottomOffset(
+          mDesired.mFixedBottomOffset);
+    }
+    if (mDesired.mLayerUpdateNotificationsEnabled) {
+      mUiCompositorControllerChild->EnableLayerUpdateNotifications(true);
+    }
+    if (mPendingToolbarMessage) {
+      SendToolbarAnimatorMessage(mPendingToolbarMessage.extract());
+    }
+
+    if (!mCapturePixelsResults.empty() &&
+        !mPendingScreenPixelsRequest.Exists()) {
+      DoRequestScreenPixels();
+    }
+
+    if (!CompositorPaused()) {
       // If we are using SurfaceControl but mSurface is null, that means the
       // previous surface was destroyed along with the the previous
       // compositor, and we need to create a new one.
       if (mSurfaceControl && !mSurface) {
         mSurface = java::SurfaceControlManager::GetInstance()->GetChildSurface(
-            mSurfaceControl, mWidth, mHeight);
+            mSurfaceControl, mDesired.mBounds.Width(),
+            mDesired.mBounds.Height());
       }
 
-      if (auto window{mWindow.Access()}) {
-        nsWindow* gkWindow = window->GetNsWindow();
-        if (gkWindow) {
-          mUiCompositorControllerChild->OnCompositorSurfaceChanged(
-              gkWindow->mWidgetId, mSurface);
-        }
-      }
-
-      bool resumed = mUiCompositorControllerChild->ResumeAndResize(
-          mX, mY, mWidth, mHeight);
-      if (!resumed) {
-        gfxCriticalNote
-            << "Failed to resume compositor from NotifyCompositorCreated";
-        RequestNewSurface();
-      }
+      ApplySurface(mCompositor);
     }
   }
 
-  /// Called from the main thread whenever the compositor has been destroyed.
+  /// Called on the UI thread whenever the compositor has been destroyed.
   void NotifyCompositorSessionLost() {
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
+    mResumedRoot = 0;
+    mControllerRoot = 0;
     mUiCompositorControllerChild = nullptr;
+    mCompositorSessionLost = true;
 
     if (mSurfaceControl) {
       // If we are using SurfaceControl then we must set the Surface to null
@@ -1391,16 +1410,13 @@ class LayerViewSupport final
   void SyncPauseCompositor() {
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
 
-    // Set this true prior to attempting to pause the compositor, so that if
-    // pausing fails the subsequent recovery knows to initialize the compositor
-    // in a paused state.
+    // Preserve the requested state if pausing triggers compositor recovery.
     mCompositorPaused = true;
+    mResumedRoot = 0;
 
     if (mUiCompositorControllerChild) {
       mUiCompositorControllerChild->Pause();
 
-      mSurface = nullptr;
-      mSurfaceControl = nullptr;
       if (auto window = mWindow.Access()) {
         nsWindow* gkWindow = window->GetNsWindow();
         if (gkWindow) {
@@ -1409,6 +1425,9 @@ class LayerViewSupport final
         }
       }
     }
+
+    mSurface = nullptr;
+    mSurfaceControl = nullptr;
 
     if (auto lock{mWindow.Access()}) {
       mPendingScreenPixelsRequest.DisconnectIfExists();
@@ -1429,9 +1448,7 @@ class LayerViewSupport final
   void SyncResumeCompositor() {
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
 
-    // Set this false prior to attempting to resume the compositor, so that if
-    // resumption fails the subsequent recovery knows to initialize the
-    // compositor in a resumed state.
+    mResumedRoot = 0;
     mCompositorPaused = false;
 
     if (mUiCompositorControllerChild) {
@@ -1440,6 +1457,9 @@ class LayerViewSupport final
         gfxCriticalNote
             << "Failed to resume compositor from SyncResumeCompositor";
         RequestNewSurface();
+      } else {
+        mResumedRoot = mControllerRoot;
+        PostResumeEvent(mCompositor);
       }
     }
   }
@@ -1450,15 +1470,10 @@ class LayerViewSupport final
       jni::Object::Param aSurfaceControl) {
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
 
-    // Set this false prior to attempting to resume the compositor, so that if
-    // resumption fails the subsequent recovery knows to initialize the
-    // compositor in a resumed state.
+    mResumedRoot = 0;
     mCompositorPaused = false;
 
-    mX = aX;
-    mY = aY;
-    mWidth = aWidth;
-    mHeight = aHeight;
+    mDesired.mBounds = LayoutDeviceIntRect(aX, aY, aWidth, aHeight);
     if (StaticPrefs::widget_android_use_surfacecontrol_AtStartup()) {
       mSurfaceControl =
           java::sdk::SurfaceControl::GlobalRef::From(aSurfaceControl);
@@ -1469,37 +1484,48 @@ class LayerViewSupport final
       // application. This allows us to work around a bug on some versions of
       // Android when recovering from a GPU process crash.
       mSurface = java::SurfaceControlManager::GetInstance()->GetChildSurface(
-          mSurfaceControl, mWidth, mHeight);
+          mSurfaceControl, mDesired.mBounds.Width(), mDesired.mBounds.Height());
     } else {
       mSurface = java::sdk::Surface::GlobalRef::From(aSurface);
     }
 
     if (mUiCompositorControllerChild) {
-      if (auto window = mWindow.Access()) {
-        nsWindow* gkWindow = window->GetNsWindow();
-        if (gkWindow) {
-          // Send new Surface to GPU process, if one exists.
-          mUiCompositorControllerChild->OnCompositorSurfaceChanged(
-              gkWindow->mWidgetId, mSurface);
-        }
-      }
+      ApplySurface(aObj);
+    } else {
+      PostResumeEvent(aObj);
+    }
+  }
 
-      bool resumed = mUiCompositorControllerChild->ResumeAndResize(
-          aX, aY, aWidth, aHeight);
-      if (!resumed) {
-        gfxCriticalNote
-            << "Failed to resume compositor from SyncResumeResizeCompositor";
-        // Only request a new Surface if this SyncResumeAndResize call is not
-        // response to a previous request, otherwise we will get stuck in an
-        // infinite loop.
-        if (!mRequestedNewSurface) {
-          RequestNewSurface();
-        }
-        return;
+  void ApplySurface(const GeckoSession::Compositor::Ref& aObj) {
+    MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
+    if (auto window = mWindow.Access()) {
+      if (nsWindow* gkWindow = window->GetNsWindow()) {
+        mUiCompositorControllerChild->OnCompositorSurfaceChanged(
+            gkWindow->mWidgetId, mSurface);
       }
     }
 
+    const auto& bounds = mDesired.mBounds;
+    if (!mUiCompositorControllerChild->ResumeAndResize(
+            bounds.X(), bounds.Y(), bounds.Width(), bounds.Height())) {
+      gfxCriticalNote << "Failed to resume compositor with surface";
+      // Avoid requesting a new surface in response to a previous request.
+      if (!mRequestedNewSurface) {
+        RequestNewSurface();
+      }
+      return;
+    }
     mRequestedNewSurface = false;
+    mResumedRoot = mControllerRoot;
+    PostResumeEvent(aObj);
+  }
+
+  void PostResumeEvent(const GeckoSession::Compositor::Ref& aObj) {
+    MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
+    GeckoSession::Compositor::GlobalRef compositor(aObj);
+    if (!compositor) {
+      return;
+    }
 
     class OnResumedEvent : public nsAppShell::Event {
       GeckoSession::Compositor::GlobalRef mCompositor;
@@ -1532,12 +1558,9 @@ class LayerViewSupport final
           return;  // Already shut down.
         }
 
-        // When we get here, the compositor has already been told to
-        // resume. This means it's now safe for layer updates to occur.
-        // Since we might have prevented one or more draw events from
-        // occurring while the compositor was paused, we need to
-        // schedule a draw event now.
-        if (!lvs->mCompositorPaused) {
+        // A pending resume may need to recreate a lost compositor. The
+        // successful resume schedules any paint skipped in the meantime.
+        if (!lvs->CompositorPaused()) {
           nsWindow* const gkWindow = win->GetNsWindow();
           if (gkWindow) {
             gkWindow->RedrawAll();
@@ -1548,7 +1571,7 @@ class LayerViewSupport final
 
     // Use priority queue for timing-sensitive event.
     nsAppShell::PostEvent(std::make_unique<LayerViewEvent>(
-        std::make_unique<OnResumedEvent>(aObj)));
+        std::make_unique<OnResumedEvent>(std::move(compositor))));
   }
 
   void RequestNewSurface() {
@@ -1587,40 +1610,29 @@ class LayerViewSupport final
 
   void SetFixedBottomOffset(int32_t aOffset) {
     if (auto acc{mWindow.Access()}) {
-      nsWindow* gkWindow = acc->GetNsWindow();
-      if (gkWindow) {
+      if (nsWindow* gkWindow = acc->GetNsWindow()) {
         gkWindow->UpdateDynamicToolbarOffset(ScreenIntCoord(aOffset));
+        DispatchToUiThread(
+            "LayerViewSupport::SetFixedBottomOffset",
+            [lvs = gkWindow->mLayerViewSupport, aOffset] {
+              if (auto access = lvs.Access()) {
+                access->mDesired.mFixedBottomOffset = aOffset;
+                if (access->mUiCompositorControllerChild) {
+                  access->mUiCompositorControllerChild->SetFixedBottomOffset(
+                      aOffset);
+                }
+              }
+            });
       }
-    }
-
-    if (RefPtr<nsThread> uiThread = GetAndroidUiThread()) {
-      uiThread->Dispatch(NS_NewRunnableFunction(
-          "LayerViewSupport::SetFixedBottomOffset", [this, offset = aOffset] {
-            if (mUiCompositorControllerChild) {
-              mUiCompositorControllerChild->SetFixedBottomOffset(offset);
-            }
-          }));
     }
   }
 
   void SendToolbarAnimatorMessage(int32_t aMessage) {
-    if (!mUiCompositorControllerChild) {
-      return;
-    }
-
-    if (AndroidBridge::IsJavaUiThread()) {
+    MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
+    if (mUiCompositorControllerChild) {
       mUiCompositorControllerChild->ToolbarAnimatorMessageFromUI(aMessage);
-      return;
-    }
-
-    if (RefPtr<nsThread> uiThread = GetAndroidUiThread()) {
-      uiThread->Dispatch(
-          NewRunnableMethod<int32_t>(
-              "LayerViewSupport::ToolbarAnimatorMessageFromUI",
-              mUiCompositorControllerChild,
-              &UiCompositorControllerChild::ToolbarAnimatorMessageFromUI,
-              aMessage),
-          nsIThread::DISPATCH_NORMAL);
+    } else {
+      mPendingToolbarMessage = Some(aMessage);
     }
   }
 
@@ -1633,7 +1645,7 @@ class LayerViewSupport final
 
   void SetDefaultClearColor(int32_t aColor) {
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
-    mDefaultClearColor = Some((uint32_t)aColor);
+    mDesired.mDefaultClearColor = Some((uint32_t)aColor);
     if (mUiCompositorControllerChild) {
       mUiCompositorControllerChild->SetDefaultClearColor((uint32_t)aColor);
     }
@@ -1647,7 +1659,7 @@ class LayerViewSupport final
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
     auto result = java::GeckoResult::LocalRef(aResult);
 
-    if (!mUiCompositorControllerChild) {
+    if (mCompositorSessionLost) {
       if (result) {
         if (auto window = mWindow.Access()) {
           result->CompleteExceptionally(
@@ -1665,7 +1677,7 @@ class LayerViewSupport final
           java::sdk::Bitmap::GlobalRef(java::sdk::Bitmap::LocalRef(aTarget)),
           IntRect(aXOffset, aYOffset, aSrcWidth, aSrcHeight),
           IntSize(aOutWidth, aOutHeight)));
-      if (mCapturePixelsResults.size() == 1) {
+      if (mUiCompositorControllerChild && mCapturePixelsResults.size() == 1) {
         DoRequestScreenPixels();
       }
     }
@@ -1801,6 +1813,7 @@ class LayerViewSupport final
 
   void EnableLayerUpdateNotifications(bool aEnable) {
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
+    mDesired.mLayerUpdateNotificationsEnabled = aEnable;
     if (mUiCompositorControllerChild) {
       mUiCompositorControllerChild->EnableLayerUpdateNotifications(aEnable);
     }
@@ -1965,9 +1978,10 @@ void GeckoViewSupport::Transfer(const GeckoSession::Window::LocalRef& inst,
             mWindow->GetUiCompositorControllerChild()) {
       DispatchToUiThread(
           "LayerViewSupport::NotifyCompositorCreated",
-          [lvs = mWindow->mLayerViewSupport, uiCompositorController] {
+          [lvs = mWindow->mLayerViewSupport, uiCompositorController,
+           root = mWindow->GetRootLayerId()] {
             if (auto lvsAccess{lvs.Access()}) {
-              lvsAccess->NotifyCompositorCreated(uiCompositorController);
+              lvsAccess->NotifyCompositorCreated(uiCompositorController, root);
             }
           });
     }
@@ -2916,7 +2930,7 @@ void nsWindow::RedrawAll() {
 }
 
 RefPtr<UiCompositorControllerChild> nsWindow::GetUiCompositorControllerChild() {
-  return mCompositorSession
+  return mCompositorSession && !mPendingWrBridge
              ? mCompositorSession->GetUiCompositorControllerChild()
              : nullptr;
 }
@@ -3236,15 +3250,15 @@ nsresult nsWindow::MakeFullScreen(bool aFullScreen) {
 }
 
 mozilla::WindowRenderer* nsWindow::GetWindowRenderer() {
-  if (!mWindowRenderer) {
-    CreateLayerManager();
+  EnsureWindowRenderer();
+  if (!mWindowRenderer && mPendingWrBridge) {
+    mWindowRenderer = CreateFallbackRenderer();
   }
-
   return mWindowRenderer;
 }
 
-void nsWindow::CreateLayerManager() {
-  if (mWindowRenderer) {
+void nsWindow::EnsureWindowRenderer() {
+  if (mWindowRenderer || mCompositorSession) {
     return;
   }
 
@@ -3260,17 +3274,7 @@ void nsWindow::CreateLayerManager() {
   if (ShouldUseOffMainThreadCompositing()) {
     LayoutDeviceIntRect rect = GetBounds();
     CreateCompositor(rect.Width(), rect.Height());
-    if (mWindowRenderer) {
-      if (mLayerViewSupport.IsAttached()) {
-        DispatchToUiThread(
-            "LayerViewSupport::NotifyCompositorCreated",
-            [lvs = mLayerViewSupport,
-             uiCompositorController = GetUiCompositorControllerChild()] {
-              if (auto lvsAccess{lvs.Access()}) {
-                lvsAccess->NotifyCompositorCreated(uiCompositorController);
-              }
-            });
-      }
+    if (mWindowRenderer || mPendingWrBridge) {
       return;
     }
   }
@@ -3280,6 +3284,19 @@ void nsWindow::CreateLayerManager() {
   } else {
     printf_stderr(" -- creating basic, not accelerated\n");
     mWindowRenderer = CreateFallbackRenderer();
+  }
+}
+
+void nsWindow::OnCompositorReady() {
+  if (mLayerViewSupport.IsAttached()) {
+    DispatchToUiThread(
+        "LayerViewSupport::NotifyCompositorCreated",
+        [lvs = mLayerViewSupport, root = GetRootLayerId(),
+         uiCompositorController = GetUiCompositorControllerChild()] {
+          if (auto lvsAccess{lvs.Access()}) {
+            lvsAccess->NotifyCompositorCreated(uiCompositorController, root);
+          }
+        });
   }
 }
 
@@ -3795,11 +3812,15 @@ bool nsWindow::WidgetPaintsBackground() {
 
 bool nsWindow::NeedsPaint() {
   auto lvs(mLayerViewSupport.Access());
-  if (!lvs || lvs->CompositorPaused() || !GetWindowRenderer()) {
+  if (!lvs || lvs->CompositorPaused()) {
     return false;
   }
+  EnsureWindowRenderer();
 
-  return nsIWidget::NeedsPaint();
+  // The first root display list takes its document view from the compositor's
+  // client size. Wait for ResumeAndResize to set it before painting.
+  return mWindowRenderer && !mPendingWrBridge &&
+         lvs->CompositorResumedFor(GetRootLayerId()) && nsIWidget::NeedsPaint();
 }
 
 void nsWindow::ConfigureAPZControllerThread() {

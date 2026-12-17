@@ -1247,6 +1247,7 @@ class nsIWidget : public nsSupportsWeakReference {
    * Note that this tries to create a renderer if it doesn't exist.
    */
   virtual WindowRenderer* GetWindowRenderer();
+  virtual void EnsureWindowRenderer() { GetWindowRenderer(); }
 
   RefPtr<mozilla::layers::CompositorBridgeChild> EnsureCompositorBridge();
 
@@ -1965,6 +1966,7 @@ class nsIWidget : public nsSupportsWeakReference {
   virtual void CreateCompositorVsyncDispatcher();
   virtual void CreateCompositor();
   virtual void CreateCompositor(int aWidth, int aHeight);
+  virtual void OnCompositorReady() {}
   virtual void SetCompositorWidgetDelegate(CompositorWidgetDelegate*) {}
 
   already_AddRefed<WindowRenderer> CreateFallbackRenderer();
@@ -2510,6 +2512,7 @@ class nsIWidget : public nsSupportsWeakReference {
   nsIWidgetListener* mPreviouslyAttachedWidgetListener = nullptr;
   RefPtr<WindowRenderer> mWindowRenderer;
   RefPtr<CompositorSession> mCompositorSession;
+  RefPtr<mozilla::layers::WebRenderBridgeChild> mPendingWrBridge;
   RefPtr<CompositorBridgeChild> mCompositorBridgeChild;
 
   mozilla::UniquePtr<mozilla::Mutex> mCompositorVsyncDispatcherLock;

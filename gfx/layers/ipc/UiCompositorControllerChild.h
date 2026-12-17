@@ -98,7 +98,6 @@ class UiCompositorControllerChild final
 
   bool mIsOpen;
   uint64_t mProcessToken;
-  Maybe<gfx::IntRect> mResize;
   Maybe<uint32_t> mDefaultClearColor;
   Maybe<bool> mLayerUpdateEnabled;
   RefPtr<nsIWidget> mWidget;

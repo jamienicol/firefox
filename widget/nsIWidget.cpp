@@ -341,6 +341,13 @@ void nsIWidget::SetIsTiled(bool aIsTiled) {
 }
 
 void nsIWidget::DestroyCompositor() {
+  if (RefPtr<WebRenderBridgeChild> bridge = mPendingWrBridge.forget()) {
+    bridge->Destroy(false);
+    if (mWindowRenderer) {
+      mWindowRenderer->Destroy();
+      mWindowRenderer = nullptr;
+    }
+  }
   RevokeTransactionIdAllocator();
 
   // We release this before releasing the compositor, since it may hold the
@@ -1902,8 +1909,7 @@ already_AddRefed<WebRenderBridgeChild> nsIWidget::CreateCompositorSession(
 #ifdef MOZ_WIDGET_ANDROID
     // Unconditionally set the compositor as initially paused, as we have not
     // yet had a chance to send the compositor surface to the GPU process. We
-    // will do so shortly once we have returned to nsWindow::CreateLayerManager,
-    // where we will also resume the compositor if required.
+    // will send it and resume if necessary in nsWindow::OnCompositorReady.
     options.SetInitiallyPaused(true);
 #else
     options.SetInitiallyPaused(CompositorInitiallyPaused());
@@ -1925,7 +1931,8 @@ already_AddRefed<WebRenderBridgeChild> nsIWidget::CreateCompositorSession(
       bridge = WebRenderLayerManager::CreateBridge(
           this, mCompositorSession->GetCompositorBridgeChild(),
           wr::AsPipelineId(mCompositorSession->RootLayerTreeId()), error);
-      if (!bridge || !WebRenderLayerManager::Connect(bridge, error)) {
+      if (!bridge || (!WebRenderLayerManager::UseAsyncInitialization() &&
+                      !WebRenderLayerManager::Connect(bridge, error))) {
         retry = true;
         DestroyCompositor();
         // gfxVars::UseDoubleBufferingWithCompositor() is also disabled.
@@ -1997,7 +2004,53 @@ void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
     mInitialZoomConstraints.reset();
   }
 
-  InstallWebRenderLayerManager(bridge);
+  if (!WebRenderLayerManager::UseAsyncInitialization()) {
+    InstallWebRenderLayerManager(bridge);
+    OnCompositorReady();
+    return;
+  }
+  mPendingWrBridge = bridge;
+  WebRenderLayerManager::ConnectAsync(bridge)->Then(
+      GetCurrentSerialEventTarget(), __func__,
+      [self = RefPtr{this},
+       bridge](WebRenderLayerManager::ConnectionPromise::ResolveOrRejectValue&&
+                   aResult) {
+        if (self->mPendingWrBridge != bridge) {
+          return;
+        }
+        if (aResult.IsReject()) {
+          const auto& error = aResult.RejectValue();
+          if (error.mReason ==
+              WebRenderLayerManager::ConnectionError::Reason::ActorClosed) {
+            // CompositorBridgeChild::ActorDestroy initiates session recovery.
+            return;
+          }
+          self->DestroyLayerManager();
+          if (auto* gpm = gfx::GPUProcessManager::Get()) {
+            gpm->DisableWebRender(wr::WebRenderError::INITIALIZE,
+                                  error.mMessage);
+            if (self->mShutdownObserver && !self->Destroyed()) {
+              self->EnsureWindowRenderer();
+            }
+          }
+          return;
+        }
+        if (!bridge->IPCOpen() || bridge->GetCompositorBridgeChild() !=
+                                      self->mCompositorBridgeChild) {
+          return;
+        }
+        self->mPendingWrBridge = nullptr;
+        if (self->mWindowRenderer) {
+          self->mWindowRenderer->Destroy();
+          self->mWindowRenderer = nullptr;
+        }
+        self->InstallWebRenderLayerManager(bridge);
+        if (self->mCompositorBridgeChild &&
+            self->mCompositorBridgeChild ==
+                bridge->GetCompositorBridgeChild()) {
+          self->OnCompositorReady();
+        }
+      });
 }
 
 void nsIWidget::InstallWebRenderLayerManager(WebRenderBridgeChild* aBridge) {
@@ -2044,7 +2097,7 @@ bool nsIWidget::ShouldUseOffMainThreadCompositing() {
 
 RefPtr<CompositorBridgeChild> nsIWidget::EnsureCompositorBridge() {
   if (!mCompositorSession) {
-    GetWindowRenderer();
+    EnsureWindowRenderer();
   }
   return mCompositorSession ? mCompositorSession->GetCompositorBridgeChild()
                             : nullptr;
