@@ -1086,6 +1086,7 @@ class LayerViewSupport final
   // Set in NotifyCompositorCreated and cleared in
   // NotifyCompositorSessionLost.
   RefPtr<UiCompositorControllerChild> mUiCompositorControllerChild;
+  bool mWaitingForRenderer = false;
   // Whether we have requested a new Surface from the GeckoSession.
   bool mRequestedNewSurface = false;
 
@@ -1215,9 +1216,19 @@ class LayerViewSupport final
   /// Called from the main thread whenever the compositor has been
   /// (re)initialized.
   void NotifyCompositorCreated(
-      RefPtr<UiCompositorControllerChild> aUiCompositorControllerChild) {
+      RefPtr<UiCompositorControllerChild> aUiCompositorControllerChild,
+      bool aWaitingForRenderer) {
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
+    if (mWaitingForRenderer &&
+        mUiCompositorControllerChild != aUiCompositorControllerChild) {
+      NotifyCompositorSessionLost();
+    }
     mUiCompositorControllerChild = aUiCompositorControllerChild;
+    mWaitingForRenderer = aWaitingForRenderer;
+    // ResumeAndResize would synchronously wait for WebRender on the UI thread.
+    if (mWaitingForRenderer) {
+      return;
+    }
 
     if (mDefaultClearColor) {
       mUiCompositorControllerChild->SetDefaultClearColor(*mDefaultClearColor);
@@ -1248,12 +1259,18 @@ class LayerViewSupport final
         RequestNewSurface();
       }
     }
+
+    if (!mCapturePixelsResults.empty() &&
+        !mPendingScreenPixelsRequest.Exists()) {
+      DoRequestScreenPixels();
+    }
   }
 
   /// Called from the main thread whenever the compositor has been destroyed.
   void NotifyCompositorSessionLost() {
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
     mUiCompositorControllerChild = nullptr;
+    mWaitingForRenderer = false;
 
     if (mSurfaceControl) {
       // If we are using SurfaceControl then we must set the Surface to null
@@ -1398,7 +1415,7 @@ class LayerViewSupport final
     // in a paused state.
     mCompositorPaused = true;
 
-    if (mUiCompositorControllerChild) {
+    if (mUiCompositorControllerChild && !mWaitingForRenderer) {
       mUiCompositorControllerChild->Pause();
 
       mSurface = nullptr;
@@ -1410,6 +1427,9 @@ class LayerViewSupport final
               gkWindow->mWidgetId, nullptr);
         }
       }
+    } else if (mWaitingForRenderer) {
+      mSurface = nullptr;
+      mSurfaceControl = nullptr;
     }
 
     if (auto lock{mWindow.Access()}) {
@@ -1436,7 +1456,7 @@ class LayerViewSupport final
     // compositor in a resumed state.
     mCompositorPaused = false;
 
-    if (mUiCompositorControllerChild) {
+    if (mUiCompositorControllerChild && !mWaitingForRenderer) {
       bool resumed = mUiCompositorControllerChild->Resume();
       if (!resumed) {
         gfxCriticalNote
@@ -1476,7 +1496,7 @@ class LayerViewSupport final
       mSurface = java::sdk::Surface::GlobalRef::From(aSurface);
     }
 
-    if (mUiCompositorControllerChild) {
+    if (mUiCompositorControllerChild && !mWaitingForRenderer) {
       if (auto window = mWindow.Access()) {
         nsWindow* gkWindow = window->GetNsWindow();
         if (gkWindow) {
@@ -1636,7 +1656,7 @@ class LayerViewSupport final
   void SetDefaultClearColor(int32_t aColor) {
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
     mDefaultClearColor = Some((uint32_t)aColor);
-    if (mUiCompositorControllerChild) {
+    if (mUiCompositorControllerChild && !mWaitingForRenderer) {
       mUiCompositorControllerChild->SetDefaultClearColor((uint32_t)aColor);
     }
   }
@@ -1667,7 +1687,7 @@ class LayerViewSupport final
           java::sdk::Bitmap::GlobalRef(java::sdk::Bitmap::LocalRef(aTarget)),
           IntRect(aXOffset, aYOffset, aSrcWidth, aSrcHeight),
           IntSize(aOutWidth, aOutHeight)));
-      if (mCapturePixelsResults.size() == 1) {
+      if (!mWaitingForRenderer && mCapturePixelsResults.size() == 1) {
         DoRequestScreenPixels();
       }
     }
@@ -1963,15 +1983,8 @@ void GeckoViewSupport::Transfer(const GeckoSession::Window::LocalRef& inst,
         jni::NativeWeakPtrHolder<LayerViewSupport>::Attach(
             compositor, mWindow->mGeckoViewSupport, compositor);
 
-    if (RefPtr<UiCompositorControllerChild> uiCompositorController =
-            mWindow->GetUiCompositorControllerChild()) {
-      DispatchToUiThread(
-          "LayerViewSupport::NotifyCompositorCreated",
-          [lvs = mWindow->mLayerViewSupport, uiCompositorController] {
-            if (auto lvsAccess{lvs.Access()}) {
-              lvsAccess->NotifyCompositorCreated(uiCompositorController);
-            }
-          });
+    if (mWindow->mCompositorSession) {
+      mWindow->NotifyLayerViewOfCompositor();
     }
   }
 
@@ -2917,10 +2930,24 @@ void nsWindow::RedrawAll() {
   }
 }
 
-RefPtr<UiCompositorControllerChild> nsWindow::GetUiCompositorControllerChild() {
-  return mCompositorSession && !mPendingWrBridge
-             ? mCompositorSession->GetUiCompositorControllerChild()
-             : nullptr;
+void nsWindow::NotifyLayerViewOfCompositor() {
+  if (!mLayerViewSupport.IsAttached()) {
+    return;
+  }
+  RefPtr<UiCompositorControllerChild> controller =
+      mCompositorSession ? mCompositorSession->GetUiCompositorControllerChild()
+                         : nullptr;
+  DispatchToUiThread(
+      "nsWindow::NotifyLayerViewOfCompositor",
+      [lvs = mLayerViewSupport, controller, pending = !!mPendingWrBridge] {
+        if (auto access = lvs.Access()) {
+          if (controller) {
+            access->NotifyCompositorCreated(controller, pending);
+          } else {
+            access->NotifyCompositorSessionLost();
+          }
+        }
+      });
 }
 
 mozilla::layers::LayersId nsWindow::GetRootLayerId() const {
@@ -3264,17 +3291,24 @@ void nsWindow::CreateLayerManager(bool aDeferConnection) {
   }
 
   // Ensure that gfxPlatform is initialized first.
-  gfxPlatform::GetPlatform();
+  auto* platform = gfxPlatform::GetPlatform();
 
   if (ShouldUseOffMainThreadCompositing()) {
     LayoutDeviceIntRect rect = GetBounds();
-    if (mPendingWrBridge) {
+    const bool wasPending = !!mPendingWrBridge;
+    if (wasPending) {
       PROFILER_MARKER_UNTYPED("Connect deferred WebRender bridge", GRAPHICS,
                               MarkerStack::Capture());
       LAYERTREE_LOG("Connecting deferred root {:x} on renderer request",
                     GetRootLayerId());
     }
-    CreateCompositorInternal(rect.Width(), rect.Height(), aDeferConnection);
+    const bool startingUp =
+        platform->GetCompositorBackend() == LayersBackend::LAYERS_NONE;
+    CreateCompositorInternal(rect.Width(), rect.Height(),
+                             aDeferConnection && startingUp);
+    if (wasPending || mPendingWrBridge || mWindowRenderer) {
+      NotifyLayerViewOfCompositor();
+    }
     if (mPendingWrBridge) {
       const auto root = GetRootLayerId();
       LAYERTREE_LOG("Deferred WebRender connection for root {:x}", root);
@@ -3295,16 +3329,6 @@ void nsWindow::CreateLayerManager(bool aDeferConnection) {
       return;
     }
     if (mWindowRenderer) {
-      if (mLayerViewSupport.IsAttached()) {
-        DispatchToUiThread(
-            "LayerViewSupport::NotifyCompositorCreated",
-            [lvs = mLayerViewSupport,
-             uiCompositorController = GetUiCompositorControllerChild()] {
-              if (auto lvsAccess{lvs.Access()}) {
-                lvsAccess->NotifyCompositorCreated(uiCompositorController);
-              }
-            });
-      }
       return;
     }
   }
@@ -3321,12 +3345,7 @@ void nsWindow::NotifyCompositorSessionLost(
     mozilla::layers::CompositorSession* aSession) {
   nsIWidget::NotifyCompositorSessionLost(aSession);
 
-  DispatchToUiThread("nsWindow::NotifyCompositorSessionLost",
-                     [lvs = mLayerViewSupport] {
-                       if (auto lvsAccess{lvs.Access()}) {
-                         lvsAccess->NotifyCompositorSessionLost();
-                       }
-                     });
+  NotifyLayerViewOfCompositor();
 
   RedrawAll();
 }

@@ -30,7 +30,6 @@ namespace layers {
 class CompositorBridgeChild;
 class LayerManager;
 class APZCTreeManager;
-class UiCompositorControllerChild;
 }  // namespace layers
 
 namespace widget {
@@ -279,8 +278,7 @@ class nsWindow final : public nsIWidget {
   void OnSizeChanged(const mozilla::LayoutDeviceIntSize& aSize);
 
   mozilla::layers::LayersId GetRootLayerId() const;
-  RefPtr<mozilla::layers::UiCompositorControllerChild>
-  GetUiCompositorControllerChild();
+  void NotifyLayerViewOfCompositor();
 
   friend class mozilla::widget::GeckoViewSupport;
   friend class mozilla::widget::LayerViewSupport;
