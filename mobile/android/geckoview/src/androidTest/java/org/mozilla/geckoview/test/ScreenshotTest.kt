@@ -104,6 +104,15 @@ class ScreenshotTest : BaseSessionTest() {
         }
     }
 
+    private fun loadColorsAndWaitForPaint() {
+        mainSession.loadTestPath(COLORS_HTML_PATH)
+        sessionRule.waitUntilCalled(
+            object : ContentDelegate {
+                @AssertCalled(count = 1) override fun onFirstContentfulPaint(session: GeckoSession) {}
+            }
+        )
+    }
+
     @ClosedSessionAtStart
     @WithDisplay(height = 100, width = 100)
     @Test
@@ -111,12 +120,7 @@ class ScreenshotTest : BaseSessionTest() {
         mainSession.open(sessionRule.runtime)
         mainSession.releaseDisplay()
         mainSession.addDisplay(SCREEN_WIDTH, SCREEN_HEIGHT)
-        mainSession.loadTestPath(COLORS_HTML_PATH)
-        sessionRule.waitUntilCalled(
-            object : ContentDelegate {
-                @AssertCalled(count = 1) override fun onFirstContentfulPaint(session: GeckoSession) {}
-            }
-        )
+        loadColorsAndWaitForPaint()
 
         assertScreenshotResult(
             requireNotNull(sessionRule.display).capturePixels(),
@@ -129,12 +133,7 @@ class ScreenshotTest : BaseSessionTest() {
     fun capturePixelsSucceeds() {
         val screenshotFile = getComparisonScreenshot(SCREEN_WIDTH, SCREEN_HEIGHT)
 
-        mainSession.loadTestPath(COLORS_HTML_PATH)
-        sessionRule.waitUntilCalled(
-            object : ContentDelegate {
-                @AssertCalled(count = 1) override fun onFirstContentfulPaint(session: GeckoSession) {}
-            }
-        )
+        loadColorsAndWaitForPaint()
 
         sessionRule.display?.let {
             assertScreenshotResult(it.capturePixels(), screenshotFile)
@@ -146,12 +145,7 @@ class ScreenshotTest : BaseSessionTest() {
     fun capturePixelsCanBeCalledMultipleTimes() {
         val screenshotFile = getComparisonScreenshot(SCREEN_WIDTH, SCREEN_HEIGHT)
 
-        mainSession.loadTestPath(COLORS_HTML_PATH)
-        sessionRule.waitUntilCalled(
-            object : ContentDelegate {
-                @AssertCalled(count = 1) override fun onFirstContentfulPaint(session: GeckoSession) {}
-            }
-        )
+        loadColorsAndWaitForPaint()
 
         sessionRule.display?.let {
             val call1 = it.capturePixels()
@@ -166,6 +160,7 @@ class ScreenshotTest : BaseSessionTest() {
     @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
     @Test
     fun capturePixelsCompletesCompositorPausedRestarted() {
+        loadColorsAndWaitForPaint()
         sessionRule.display?.let {
             it.surfaceDestroyed()
             val result = it.capturePixels()
@@ -206,6 +201,7 @@ class ScreenshotTest : BaseSessionTest() {
     @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
     @Test
     fun capturePixelsStressTest() {
+        loadColorsAndWaitForPaint()
         val screenshots = mutableListOf<GeckoResult<Bitmap>>()
         sessionRule.display?.let {
             for (i in 0..100) {
@@ -257,6 +253,7 @@ class ScreenshotTest : BaseSessionTest() {
     @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
     @Test(expected = IllegalStateException::class)
     fun capturePixelsFailsCompositorPaused() {
+        loadColorsAndWaitForPaint()
         sessionRule.display?.let {
             it.surfaceDestroyed()
             val result = it.capturePixels()
@@ -269,6 +266,7 @@ class ScreenshotTest : BaseSessionTest() {
     @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
     @Test
     fun capturePixelsBeforeAndAfterCompositorPausedRestarted() {
+        loadColorsAndWaitForPaint()
         sessionRule.display?.let {
             val result1 = it.capturePixels()
             val texture = SurfaceTexture(0)
