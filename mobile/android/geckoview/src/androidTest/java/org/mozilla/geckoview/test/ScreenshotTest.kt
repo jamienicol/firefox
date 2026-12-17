@@ -27,6 +27,7 @@ import org.hamcrest.Matchers.lessThanOrEqualTo
 import org.hamcrest.Matchers.notNullValue
 import org.hamcrest.Matchers.sameInstance
 import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mozilla.geckoview.GeckoDisplay.SurfaceInfo
@@ -127,6 +128,37 @@ class ScreenshotTest : BaseSessionTest() {
             requireNotNull(sessionRule.display).capturePixels(),
             getComparisonScreenshot(SCREEN_WIDTH, SCREEN_HEIGHT),
         )
+    }
+
+    @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
+    @Test
+    fun capturePixelsAfterGpuProcessKill() {
+        assumeTrue(sessionRule.usingGpuProcess())
+        checkCompositorRecovery { sessionRule.killGpuProcess() }
+    }
+
+    private fun checkCompositorRecovery(reset: () -> Unit) {
+        val display = requireNotNull(sessionRule.display)
+        val expected = getComparisonScreenshot(SCREEN_WIDTH, SCREEN_HEIGHT)
+        loadColorsAndWaitForPaint()
+        mainSession.promiseAllPaintsDone()
+        assertScreenshotResult(display.capturePixels(), expected)
+
+        reset()
+        sessionRule.waitUntilCalled(
+            object : ContentDelegate {
+                @AssertCalled(count = 1) override fun onFirstComposite(session: GeckoSession) {}
+            }
+        )
+        mainSession.promiseAllPaintsDone()
+        assertScreenshotResult(display.capturePixels(), expected)
+
+        // A retained frame alone cannot satisfy this check.
+        mainSession.evaluateJS("document.body.style.background = 'lime'")
+        mainSession.waitForJS("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        mainSession.promiseAllPaintsDone()
+        expected.eraseColor(Color.GREEN)
+        assertScreenshotResult(display.capturePixels(), expected)
     }
 
     @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
