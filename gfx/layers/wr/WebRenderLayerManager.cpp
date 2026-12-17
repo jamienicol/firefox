@@ -128,10 +128,8 @@ RefPtr<WebRenderLayerManager> WebRenderLayerManager::CreateWithBridge(
 /* static */
 bool WebRenderLayerManager::Connect(WebRenderBridgeChild* aBridge,
                                     nsCString& aError) {
-  TextureFactoryIdentifier textureFactoryIdentifier;
-  wr::MaybeIdNamespace idNamespace;
-  if (!aBridge->SendEnsureConnected(&textureFactoryIdentifier, &idNamespace,
-                                    &aError)) {
+  WebRenderConnection connection;
+  if (!aBridge->EnsureConnected(&connection)) {
     gfxCriticalNote << "Failed as lost WebRenderBridgeChild.";
     aError.Assign(sHasInitialized
                       ? "FEATURE_FAILURE_WEBRENDER_INITIALIZE_SYNC_POST"_ns
@@ -139,16 +137,18 @@ bool WebRenderLayerManager::Connect(WebRenderBridgeChild* aBridge,
     return false;
   }
 
-  if (textureFactoryIdentifier.mParentBackend != LayersBackend::LAYERS_WR ||
-      idNamespace.isNothing()) {
+  if (connection.textureFactoryIdentifier().mParentBackend !=
+          LayersBackend::LAYERS_WR ||
+      connection.idNamespace().isNothing()) {
+    aError = std::move(connection.error());
     gfxCriticalNote << "Failed to connect WebRenderBridgeChild. isParent="
                     << XRE_IsParentProcess();
     aError.Append(sHasInitialized ? "_POST"_ns : "_FIRST"_ns);
     return false;
   }
 
-  aBridge->IdentifyTextureHost(textureFactoryIdentifier);
-  aBridge->SetNamespace(idNamespace.ref());
+  aBridge->IdentifyTextureHost(connection.textureFactoryIdentifier());
+  aBridge->SetNamespace(connection.idNamespace().ref());
   return true;
 }
 

@@ -114,8 +114,7 @@ class WebRenderBridgeParent final : public PWebRenderBridgeParent,
   void UpdateProfilerUI();
 
   mozilla::ipc::IPCResult RecvEnsureConnected(
-      TextureFactoryIdentifier* aTextureFactoryIdentifier,
-      MaybeIdNamespace* aMaybeIdNamespace, nsCString* aError) override;
+      WebRenderConnection* aConnection) override;
 
   mozilla::ipc::IPCResult RecvNewCompositable(
       const CompositableHandle& aHandle, const TextureInfo& aInfo) override;

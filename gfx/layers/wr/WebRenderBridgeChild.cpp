@@ -594,15 +594,12 @@ void WebRenderBridgeChild::StopCaptureSequence() {
   this->SendStopCaptureSequence();
 }
 
-bool WebRenderBridgeChild::SendEnsureConnected(
-    TextureFactoryIdentifier* textureFactoryIdentifier,
-    MaybeIdNamespace* maybeIdNamespace, nsCString* error) {
+bool WebRenderBridgeChild::EnsureConnected(WebRenderConnection* aConnection) {
   auto* manager = CompositorManagerChild::GetInstance();
   if (XRE_IsParentProcess()) {
     manager->SetSyncIPCStartTimeStamp();
   }
-  auto ret = PWebRenderBridgeChild::SendEnsureConnected(
-      textureFactoryIdentifier, maybeIdNamespace, error);
+  auto ret = SendEnsureConnected(aConnection);
   if (XRE_IsParentProcess()) {
     manager->ClearSyncIPCStartTimeStamp();
   }

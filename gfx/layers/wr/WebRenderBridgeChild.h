@@ -162,9 +162,7 @@ class WebRenderBridgeChild final : public PWebRenderBridgeChild,
   void StartCaptureSequence(uint32_t aFlags);
   void StopCaptureSequence();
 
-  bool SendEnsureConnected(TextureFactoryIdentifier* textureFactoryIdentifier,
-                           MaybeIdNamespace* maybeIdNamespace,
-                           nsCString* error);
+  bool EnsureConnected(WebRenderConnection* aConnection);
 
  private:
   friend class CompositorBridgeChild;

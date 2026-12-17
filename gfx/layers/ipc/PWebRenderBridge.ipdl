@@ -32,14 +32,19 @@ using mozilla::VsyncId from "mozilla/VsyncDispatcher.h";
 namespace mozilla {
 namespace layers {
 
+struct WebRenderConnection {
+  TextureFactoryIdentifier textureFactoryIdentifier;
+  MaybeIdNamespace idNamespace;
+  nsCString error;
+};
+
 [ParentImpl=virtual]
 sync protocol PWebRenderBridge
 {
   manager PCompositorBridge;
 
 parent:
-  sync EnsureConnected()
-    returns (TextureFactoryIdentifier textureFactoryIdentifier, MaybeIdNamespace maybeIdNamespace, nsCString error);
+  sync EnsureConnected() returns (WebRenderConnection connection);
 
   async NewCompositable(CompositableHandle handle, TextureInfo info);
   async ReleaseCompositable(CompositableHandle compositable);

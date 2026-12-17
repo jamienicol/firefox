@@ -513,24 +513,24 @@ CompositorVsyncScheduler* WebRenderBridgeParent::CompositorScheduler() {
 }
 
 mozilla::ipc::IPCResult WebRenderBridgeParent::RecvEnsureConnected(
-    TextureFactoryIdentifier* aTextureFactoryIdentifier,
-    MaybeIdNamespace* aMaybeIdNamespace, nsCString* aError) {
+    WebRenderConnection* aConnection) {
   if (!EnsureInitialized()) {
-    *aTextureFactoryIdentifier =
+    aConnection->textureFactoryIdentifier() =
         TextureFactoryIdentifier(LayersBackend::LAYERS_NONE);
-    *aMaybeIdNamespace = Nothing();
+    aConnection->idNamespace() = Nothing();
     if (mInitError.IsEmpty()) {
       // Got destroyed after we initialized but before the handshake finished?
-      aError->AssignLiteral("FEATURE_FAILURE_WEBRENDER_INITIALIZE_RACE");
+      aConnection->error().AssignLiteral(
+          "FEATURE_FAILURE_WEBRENDER_INITIALIZE_RACE");
     } else {
-      *aError = std::move(mInitError);
+      aConnection->error() = std::move(mInitError);
     }
     return IPC_OK();
   }
 
   MOZ_ASSERT(mLateInit->mIdNamespace.mHandle != 0);
-  *aTextureFactoryIdentifier = GetTextureFactoryIdentifier();
-  *aMaybeIdNamespace = Some(mLateInit->mIdNamespace);
+  aConnection->textureFactoryIdentifier() = GetTextureFactoryIdentifier();
+  aConnection->idNamespace() = Some(mLateInit->mIdNamespace);
 
   return IPC_OK();
 }
