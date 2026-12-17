@@ -305,6 +305,11 @@ this.test = class extends ExtensionAPI {
           return gfxInfo.usingGPUProcess;
         },
 
+        async triggerDeviceReset(tabId) {
+          const { browser } = context.extension.tabManager.get(tabId);
+          browser.documentGlobal.windowUtils.triggerDeviceReset();
+        },
+
         async killGpuProcess() {
           const gfxInfo = Cc["@mozilla.org/gfx/info;1"].getService(
             Ci.nsIGfxInfo

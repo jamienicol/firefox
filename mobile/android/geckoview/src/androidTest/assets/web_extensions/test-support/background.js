@@ -89,6 +89,9 @@ const APIS = {
   UsingGpuProcess() {
     return browser.test.usingGpuProcess();
   },
+  TriggerDeviceReset({ tab }) {
+    return browser.test.triggerDeviceReset(tab.id);
+  },
   KillGpuProcess() {
     return browser.test.killGpuProcess();
   },

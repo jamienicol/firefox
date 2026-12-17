@@ -27,6 +27,7 @@ import org.hamcrest.Matchers.lessThanOrEqualTo
 import org.hamcrest.Matchers.notNullValue
 import org.hamcrest.Matchers.sameInstance
 import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mozilla.geckoview.GeckoDisplay.SurfaceInfo
@@ -37,6 +38,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.ContentDelegate
 import org.mozilla.geckoview.GeckoSession.ProgressDelegate
 import org.mozilla.geckoview.test.rule.GeckoSessionTestRule.AssertCalled
+import org.mozilla.geckoview.test.rule.GeckoSessionTestRule.ClosedSessionAtStart
 import org.mozilla.geckoview.test.rule.GeckoSessionTestRule.WithDisplay
 import org.mozilla.geckoview.test.util.UiThreadUtils
 
@@ -103,17 +105,67 @@ class ScreenshotTest : BaseSessionTest() {
         }
     }
 
-    @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
-    @Test
-    fun capturePixelsSucceeds() {
-        val screenshotFile = getComparisonScreenshot(SCREEN_WIDTH, SCREEN_HEIGHT)
-
+    private fun loadColorsAndWaitForPaint() {
         mainSession.loadTestPath(COLORS_HTML_PATH)
         sessionRule.waitUntilCalled(
             object : ContentDelegate {
                 @AssertCalled(count = 1) override fun onFirstContentfulPaint(session: GeckoSession) {}
             }
         )
+    }
+
+    @ClosedSessionAtStart
+    @WithDisplay(height = 100, width = 100)
+    @Test
+    fun replaceDisplayDuringOpen() {
+        mainSession.open(sessionRule.runtime)
+        mainSession.releaseDisplay()
+        mainSession.addDisplay(SCREEN_WIDTH, SCREEN_HEIGHT)
+        loadColorsAndWaitForPaint()
+        mainSession.promiseAllPaintsDone()
+
+        assertScreenshotResult(
+            requireNotNull(sessionRule.display).capturePixels(),
+            getComparisonScreenshot(SCREEN_WIDTH, SCREEN_HEIGHT),
+        )
+    }
+
+    @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
+    @Test
+    fun capturePixelsAfterGpuRestart() {
+        assumeTrue(sessionRule.usingGpuProcess())
+        checkCompositorRecovery { sessionRule.killGpuProcess() }
+    }
+
+    @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
+    @Test
+    fun capturePixelsAfterDeviceReset() {
+        checkCompositorRecovery { sessionRule.triggerDeviceReset(mainSession) }
+    }
+
+    private fun checkCompositorRecovery(reset: () -> Unit) {
+        val expected = getComparisonScreenshot(SCREEN_WIDTH, SCREEN_HEIGHT)
+        val display = requireNotNull(sessionRule.display)
+        loadColorsAndWaitForPaint()
+        mainSession.promiseAllPaintsDone()
+        assertScreenshotResult(display.capturePixels(), expected)
+
+        reset()
+        sessionRule.waitUntilCalled(
+            object : ContentDelegate {
+                @AssertCalled(count = 1) override fun onFirstComposite(session: GeckoSession) {}
+            }
+        )
+        mainSession.promiseAllPaintsDone()
+        assertScreenshotResult(display.capturePixels(), expected)
+    }
+
+    @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
+    @Test
+    fun capturePixelsSucceeds() {
+        val screenshotFile = getComparisonScreenshot(SCREEN_WIDTH, SCREEN_HEIGHT)
+
+        loadColorsAndWaitForPaint()
 
         sessionRule.display?.let {
             assertScreenshotResult(it.capturePixels(), screenshotFile)
@@ -125,12 +177,7 @@ class ScreenshotTest : BaseSessionTest() {
     fun capturePixelsCanBeCalledMultipleTimes() {
         val screenshotFile = getComparisonScreenshot(SCREEN_WIDTH, SCREEN_HEIGHT)
 
-        mainSession.loadTestPath(COLORS_HTML_PATH)
-        sessionRule.waitUntilCalled(
-            object : ContentDelegate {
-                @AssertCalled(count = 1) override fun onFirstContentfulPaint(session: GeckoSession) {}
-            }
-        )
+        loadColorsAndWaitForPaint()
 
         sessionRule.display?.let {
             val call1 = it.capturePixels()
@@ -145,6 +192,7 @@ class ScreenshotTest : BaseSessionTest() {
     @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
     @Test
     fun capturePixelsCompletesCompositorPausedRestarted() {
+        loadColorsAndWaitForPaint()
         sessionRule.display?.let {
             it.surfaceDestroyed()
             val result = it.capturePixels()
@@ -185,6 +233,7 @@ class ScreenshotTest : BaseSessionTest() {
     @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
     @Test
     fun capturePixelsStressTest() {
+        loadColorsAndWaitForPaint()
         val screenshots = mutableListOf<GeckoResult<Bitmap>>()
         sessionRule.display?.let {
             for (i in 0..100) {
@@ -236,6 +285,7 @@ class ScreenshotTest : BaseSessionTest() {
     @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
     @Test(expected = IllegalStateException::class)
     fun capturePixelsFailsCompositorPaused() {
+        loadColorsAndWaitForPaint()
         sessionRule.display?.let {
             it.surfaceDestroyed()
             val result = it.capturePixels()
@@ -248,6 +298,7 @@ class ScreenshotTest : BaseSessionTest() {
     @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
     @Test
     fun capturePixelsBeforeAndAfterCompositorPausedRestarted() {
+        loadColorsAndWaitForPaint()
         sessionRule.display?.let {
             val result1 = it.capturePixels()
             val texture = SurfaceTexture(0)
