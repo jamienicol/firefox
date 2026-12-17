@@ -3224,24 +3224,14 @@ void BrowserChild::InitRenderingState(
     mLayersId = aLayersId;
   }
 
-  // Depending on timing, we might paint too early and fall back to basic
-  // layers. CreateRemoteLayerManager will destroy us if we manage to get a
-  // remote layer manager though, so that's fine.
+  // An early paint may have created a fallback renderer. Replace it only
+  // after the remote layer manager is ready.
   MOZ_ASSERT(!mPuppetWidget->HasWindowRenderer() ||
              mPuppetWidget->GetWindowRenderer()->GetBackendType() ==
                  layers::LayersBackend::LAYERS_NONE);
-  bool success = false;
-  if (mLayersConnected == Some(true)) {
-    success = CreateRemoteLayerManager();
-  }
-
-  if (success) {
-    MOZ_ASSERT(mLayersConnected == Some(true));
-    // Succeeded to create "remote" layer manager
-    ImageBridgeChild::IdentifyCompositorTextureHost(mTextureFactoryIdentifier);
-    gfx::VRManagerChild::IdentifyTextureHost(mTextureFactoryIdentifier);
-    InitAPZState();
-  } else {
+  const bool success =
+      mLayersConnected == Some(true) && CreateRemoteLayerManager();
+  if (!success) {
     mLayersConnected = Some(false);
   }
   LAYERTREE_LOG("BrowserChild layer tree {:x} initialized, connected {}",
@@ -3256,11 +3246,17 @@ void BrowserChild::InitRenderingState(
 }
 
 bool BrowserChild::CreateRemoteLayerManager() {
-  return mPuppetWidget->CreateRemoteLayerManager(
-      [&](WebRenderLayerManager* aLayerManager) -> bool {
-        nsCString error;
-        return aLayerManager->Initialize(&mTextureFactoryIdentifier, error);
-      });
+  auto lm = mPuppetWidget->CreateRemoteLayerManager();
+  if (!lm) {
+    return false;
+  }
+
+  mLayersConnected = Some(true);
+  const auto identifier = lm->GetTextureFactoryIdentifier();
+  ImageBridgeChild::IdentifyCompositorTextureHost(identifier);
+  gfx::VRManagerChild::IdentifyTextureHost(identifier);
+  InitAPZState();
+  return true;
 }
 
 void BrowserChild::InitAPZState() {
@@ -3572,9 +3568,7 @@ void BrowserChild::ReinitRendering() {
   SendEnsureLayersConnected(&options);
   if (options) {
     mCompositorOptions = options;
-    if (CompositorBridgeChild::Get()) {
-      success = CreateRemoteLayerManager();
-    }
+    success = CreateRemoteLayerManager();
   }
 
   LAYERTREE_LOG("BrowserChild layer tree {:x} reinitialized, connected {}",
@@ -3584,11 +3578,6 @@ void BrowserChild::ReinitRendering() {
     return;
   }
 
-  mLayersConnected = Some(true);
-  ImageBridgeChild::IdentifyCompositorTextureHost(mTextureFactoryIdentifier);
-  gfx::VRManagerChild::IdentifyTextureHost(mTextureFactoryIdentifier);
-
-  InitAPZState();
   if (nsCOMPtr<Document> doc = GetTopLevelDocument()) {
     doc->NotifyLayerManagerRecreated();
   }

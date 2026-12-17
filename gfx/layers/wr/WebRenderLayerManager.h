@@ -63,9 +63,6 @@ class WebRenderLayerManager final : public WindowRenderer {
                                               wr::PipelineId aPipelineId,
                                               nsCString& aError);
 
-  bool Initialize(TextureFactoryIdentifier* aTextureFactoryIdentifier,
-                  nsCString& aError);
-
   void Destroy() override;
   bool IsDestroyed() { return mDestroyed; }
 
@@ -214,6 +211,8 @@ class WebRenderLayerManager final : public WindowRenderer {
 #endif
 
  private:
+  static bool Connect(WebRenderBridgeChild* aBridge, nsCString& aError);
+
   explicit WebRenderLayerManager(
       nsIWidget* aWidget, already_AddRefed<WebRenderBridgeChild> aWrChild);
 
@@ -227,7 +226,7 @@ class WebRenderLayerManager final : public WindowRenderer {
   nsIWidget* MOZ_NON_OWNING_REF mWidget;
 
   RefPtr<WebRenderBridgeChild> mWrChild;
-  bool mHasFlushedThisChild;
+  bool mHasFlushedThisChild = false;
 
   RefPtr<TransactionIdAllocator> mTransactionIdAllocator;
   TransactionId mLatestTransactionId;

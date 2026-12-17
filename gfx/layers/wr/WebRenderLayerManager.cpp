@@ -56,6 +56,9 @@ WebRenderLayerManager::WebRenderLayerManager(
   MOZ_RELEASE_ASSERT(mWidget);
   MOZ_RELEASE_ASSERT(mWrChild);
   mStateManager.mLayerManager = this;
+  WrBridge()->SetWebRenderLayerManager(this);
+  mDLBuilder = std::make_unique<wr::DisplayListBuilder>(
+      WrBridge()->GetPipeline(), WrBridge()->GetWebRenderBackend());
 }
 
 KnowsCompositor* WebRenderLayerManager::AsKnowsCompositor() { return mWrChild; }
@@ -95,20 +98,22 @@ RefPtr<WebRenderLayerManager> WebRenderLayerManager::Create(
     return nullptr;
   }
 
+  if (!Connect(bridge, aError)) {
+    bridge->Destroy(/* aIsSync */ false);
+    return nullptr;
+  }
+
+  sHasInitialized = true;
   return new WebRenderLayerManager(aWidget, bridge.forget());
 }
 
-bool WebRenderLayerManager::Initialize(
-    TextureFactoryIdentifier* aTextureFactoryIdentifier, nsCString& aError) {
-  MOZ_ASSERT(aTextureFactoryIdentifier);
-
-  mHasFlushedThisChild = false;
-
+/* static */
+bool WebRenderLayerManager::Connect(WebRenderBridgeChild* aBridge,
+                                    nsCString& aError) {
   TextureFactoryIdentifier textureFactoryIdentifier;
   wr::MaybeIdNamespace idNamespace;
-  // Sync ipc
-  if (!WrBridge()->SendEnsureConnected(&textureFactoryIdentifier, &idNamespace,
-                                       &aError)) {
+  if (!aBridge->SendEnsureConnected(&textureFactoryIdentifier, &idNamespace,
+                                    &aError)) {
     gfxCriticalNote << "Failed as lost WebRenderBridgeChild.";
     aError.Assign(sHasInitialized
                       ? "FEATURE_FAILURE_WEBRENDER_INITIALIZE_SYNC_POST"_ns
@@ -116,7 +121,7 @@ bool WebRenderLayerManager::Initialize(
     return false;
   }
 
-  if (textureFactoryIdentifier.mParentBackend == LayersBackend::LAYERS_NONE ||
+  if (textureFactoryIdentifier.mParentBackend != LayersBackend::LAYERS_WR ||
       idNamespace.isNothing()) {
     gfxCriticalNote << "Failed to connect WebRenderBridgeChild. isParent="
                     << XRE_IsParentProcess();
@@ -124,15 +129,8 @@ bool WebRenderLayerManager::Initialize(
     return false;
   }
 
-  WrBridge()->SetWebRenderLayerManager(this);
-  WrBridge()->IdentifyTextureHost(textureFactoryIdentifier);
-  WrBridge()->SetNamespace(idNamespace.ref());
-  *aTextureFactoryIdentifier = textureFactoryIdentifier;
-
-  mDLBuilder = std::make_unique<wr::DisplayListBuilder>(
-      WrBridge()->GetPipeline(), WrBridge()->GetWebRenderBackend());
-
-  sHasInitialized = true;
+  aBridge->IdentifyTextureHost(textureFactoryIdentifier);
+  aBridge->SetNamespace(idNamespace.ref());
   return true;
 }
 
