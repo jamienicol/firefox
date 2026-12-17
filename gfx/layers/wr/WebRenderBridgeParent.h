@@ -587,6 +587,9 @@ class WebRenderBridgeParent final : public PWebRenderBridgeParent,
   bool mIsFirstPaint = false;
   bool mLastNotifiedHasLayers = false;
   bool mReceivedDisplayList = false;
+#ifdef MOZ_WIDGET_ANDROID
+  LayoutDeviceIntSize mDocumentViewSize;
+#endif
   bool mSkippedComposite = false;
   // Whether this is a root (widget) WebRenderBridgeParent. Determined at
   // construction and stable for the object's lifetime. This must not be

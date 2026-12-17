@@ -1525,6 +1525,9 @@ bool WebRenderBridgeParent::SetDisplayList(
     LayoutDeviceIntRect rect =
         LayoutDeviceIntRect(LayoutDeviceIntPoint(), widgetSize);
     aTxn.SetDocumentView(rect);
+#ifdef MOZ_WIDGET_ANDROID
+    mDocumentViewSize = widgetSize;
+#endif
   }
 
   wr::PipelineId pipelineId = mPipelineId;
@@ -3319,6 +3322,17 @@ bool WebRenderBridgeParent::Resume() {
   if (!mLateInit->mApi->Resume()) {
     return false;
   }
+
+#ifdef MOZ_WIDGET_ANDROID
+  // A surface resize need not be followed by a new root display list.
+  const auto size = mWidget->GetClientSize();
+  if (mReceivedDisplayList && !size.IsEmpty() && size != mDocumentViewSize) {
+    wr::TransactionBuilder txn(mLateInit->mApi);
+    txn.SetDocumentView(LayoutDeviceIntRect(LayoutDeviceIntPoint(), size));
+    mLateInit->mApi->SendTransaction(txn);
+    mDocumentViewSize = size;
+  }
+#endif
 
   // Ensure we generate and render a frame immediately.
   ScheduleForcedGenerateFrame(wr::RenderReasons::WIDGET);
