@@ -1073,7 +1073,9 @@ class LayerViewSupport final
     : public GeckoSession::Compositor::Natives<LayerViewSupport> {
   WindowPtr mWindow;
   GeckoSession::Compositor::WeakRef mCompositor;
-  Atomic<bool, ReleaseAcquire> mCompositorPaused;
+  enum class CompositorState { Paused, ResumePending, Resumed };
+  Atomic<CompositorState, ReleaseAcquire> mCompositorState{
+      CompositorState::Paused};
   java::sdk::Surface::GlobalRef mSurface;
   java::sdk::SurfaceControl::GlobalRef mSurfaceControl;
   int32_t mX;
@@ -1157,7 +1159,7 @@ class LayerViewSupport final
 
   LayerViewSupport(WindowPtr aWindow,
                    const GeckoSession::Compositor::LocalRef& aInstance)
-      : mWindow(aWindow), mCompositor(aInstance), mCompositorPaused(true) {
+      : mWindow(aWindow), mCompositor(aInstance) {
 #if defined(DEBUG)
     auto win(mWindow.Access());
     MOZ_ASSERT(!!win);
@@ -1212,7 +1214,13 @@ class LayerViewSupport final
     return mCompositor;
   }
 
-  bool CompositorPaused() const { return mCompositorPaused; }
+  bool CompositorPaused() const {
+    return mCompositorState == CompositorState::Paused;
+  }
+
+  bool CompositorResumed() const {
+    return mCompositorState == CompositorState::Resumed;
+  }
 
   /// Called from the main thread whenever the compositor has been
   /// (re)initialized.
@@ -1241,7 +1249,7 @@ class LayerViewSupport final
       DoRequestScreenPixels();
     }
 
-    if (!mCompositorPaused) {
+    if (!CompositorPaused()) {
       // If we are using SurfaceControl but mSurface is null, that means the
       // previous surface was destroyed along with the the previous
       // compositor, and we need to create a new one.
@@ -1264,6 +1272,9 @@ class LayerViewSupport final
         gfxCriticalNote
             << "Failed to resume compositor from NotifyCompositorCreated";
         RequestNewSurface();
+      } else {
+        mCompositorState = CompositorState::Resumed;
+        PostResumeEvent(mCompositor);
       }
     }
   }
@@ -1271,6 +1282,9 @@ class LayerViewSupport final
   /// Called from the main thread whenever the compositor has been destroyed.
   void NotifyCompositorSessionLost() {
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
+    if (CompositorResumed()) {
+      mCompositorState = CompositorState::ResumePending;
+    }
     mUiCompositorControllerChild = nullptr;
     mCompositorSessionLost = true;
 
@@ -1412,10 +1426,8 @@ class LayerViewSupport final
   void SyncPauseCompositor() {
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
 
-    // Set this true prior to attempting to pause the compositor, so that if
-    // pausing fails the subsequent recovery knows to initialize the compositor
-    // in a paused state.
-    mCompositorPaused = true;
+    // Preserve the requested state if pausing triggers compositor recovery.
+    mCompositorState = CompositorState::Paused;
 
     if (mUiCompositorControllerChild) {
       mUiCompositorControllerChild->Pause();
@@ -1451,10 +1463,7 @@ class LayerViewSupport final
   void SyncResumeCompositor() {
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
 
-    // Set this false prior to attempting to resume the compositor, so that if
-    // resumption fails the subsequent recovery knows to initialize the
-    // compositor in a resumed state.
-    mCompositorPaused = false;
+    mCompositorState = CompositorState::ResumePending;
 
     if (mUiCompositorControllerChild) {
       bool resumed = mUiCompositorControllerChild->Resume();
@@ -1462,6 +1471,9 @@ class LayerViewSupport final
         gfxCriticalNote
             << "Failed to resume compositor from SyncResumeCompositor";
         RequestNewSurface();
+      } else {
+        mCompositorState = CompositorState::Resumed;
+        PostResumeEvent(mCompositor);
       }
     }
   }
@@ -1472,10 +1484,7 @@ class LayerViewSupport final
       jni::Object::Param aSurfaceControl) {
     MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
 
-    // Set this false prior to attempting to resume the compositor, so that if
-    // resumption fails the subsequent recovery knows to initialize the
-    // compositor in a resumed state.
-    mCompositorPaused = false;
+    mCompositorState = CompositorState::ResumePending;
 
     mX = aX;
     mY = aY;
@@ -1519,9 +1528,19 @@ class LayerViewSupport final
         }
         return;
       }
+      mCompositorState = CompositorState::Resumed;
     }
 
     mRequestedNewSurface = false;
+    PostResumeEvent(aObj);
+  }
+
+  void PostResumeEvent(const GeckoSession::Compositor::Ref& aObj) {
+    MOZ_ASSERT(AndroidBridge::IsJavaUiThread());
+    GeckoSession::Compositor::GlobalRef compositor(aObj);
+    if (!compositor) {
+      return;
+    }
 
     class OnResumedEvent : public nsAppShell::Event {
       GeckoSession::Compositor::GlobalRef mCompositor;
@@ -1554,12 +1573,9 @@ class LayerViewSupport final
           return;  // Already shut down.
         }
 
-        // When we get here, the compositor has already been told to
-        // resume. This means it's now safe for layer updates to occur.
-        // Since we might have prevented one or more draw events from
-        // occurring while the compositor was paused, we need to
-        // schedule a draw event now.
-        if (!lvs->mCompositorPaused) {
+        // A pending resume may need to recreate a lost compositor. The
+        // successful resume schedules any paint skipped in the meantime.
+        if (!lvs->CompositorPaused()) {
           nsWindow* const gkWindow = win->GetNsWindow();
           if (gkWindow) {
             gkWindow->RedrawAll();
@@ -1570,7 +1586,7 @@ class LayerViewSupport final
 
     // Use priority queue for timing-sensitive event.
     nsAppShell::PostEvent(std::make_unique<LayerViewEvent>(
-        std::make_unique<OnResumedEvent>(aObj)));
+        std::make_unique<OnResumedEvent>(std::move(compositor))));
   }
 
   void RequestNewSurface() {
@@ -3309,7 +3325,6 @@ void nsWindow::OnCompositorReady() {
           }
         });
   }
-  RedrawAll();
 }
 
 void nsWindow::NotifyCompositorSessionLost(
@@ -3824,12 +3839,14 @@ bool nsWindow::WidgetPaintsBackground() {
 
 bool nsWindow::NeedsPaint() {
   auto lvs(mLayerViewSupport.Access());
-  if (!lvs || lvs->CompositorPaused() || !GetWindowRenderer() ||
-      !mCompositorReady.IsEmpty()) {
+  if (!lvs || lvs->CompositorPaused() || !GetWindowRenderer()) {
     return false;
   }
 
-  return nsIWidget::NeedsPaint();
+  // The first root display list takes its document view from the compositor's
+  // client size. Wait for ResumeAndResize to set it before painting.
+  return mCompositorReady.IsEmpty() && lvs->CompositorResumed() &&
+         nsIWidget::NeedsPaint();
 }
 
 void nsWindow::ConfigureAPZControllerThread() {
