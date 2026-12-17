@@ -20,10 +20,6 @@ namespace dom {
 class BrowserParent;
 }  // namespace dom
 
-namespace layers {
-struct TextureFactoryIdentifier;
-}  // namespace layers
-
 namespace layout {
 
 /**
@@ -34,7 +30,6 @@ class RemoteLayerTreeOwner final {
   typedef mozilla::layers::CompositorOptions CompositorOptions;
   typedef mozilla::layers::LayerManager LayerManager;
   typedef mozilla::layers::LayersId LayersId;
-  typedef mozilla::layers::TextureFactoryIdentifier TextureFactoryIdentifier;
 
  public:
   RemoteLayerTreeOwner();
@@ -49,9 +44,6 @@ class RemoteLayerTreeOwner final {
 
   LayersId GetLayersId() const { return mLayersId; }
   CompositorOptions GetCompositorOptions() const { return mCompositorOptions; }
-
-  void GetTextureFactoryIdentifier(
-      TextureFactoryIdentifier* aTextureFactoryIdentifier) const;
 
   bool IsInitialized() const { return mInitialized; }
   bool IsLayersConnected() const { return mLayersConnected; }
