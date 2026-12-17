@@ -63,6 +63,13 @@ class WebRenderLayerManager final : public WindowRenderer {
                                               wr::PipelineId aPipelineId,
                                               nsCString& aError);
 
+  static RefPtr<WebRenderBridgeChild> CreateBridge(
+      nsIWidget* aWidget, PCompositorBridgeChild* aCBChild,
+      wr::PipelineId aPipelineId, nsCString& aError);
+  static RefPtr<WebRenderLayerManager> CreateWithBridge(
+      nsIWidget* aWidget, RefPtr<WebRenderBridgeChild> aBridge,
+      nsCString& aError);
+
   void Destroy() override;
   bool IsDestroyed() { return mDestroyed; }
 

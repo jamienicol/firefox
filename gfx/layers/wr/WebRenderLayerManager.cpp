@@ -67,6 +67,17 @@ KnowsCompositor* WebRenderLayerManager::AsKnowsCompositor() { return mWrChild; }
 RefPtr<WebRenderLayerManager> WebRenderLayerManager::Create(
     nsIWidget* aWidget, PCompositorBridgeChild* aCBChild,
     wr::PipelineId aPipelineId, nsCString& aError) {
+  auto bridge = CreateBridge(aWidget, aCBChild, aPipelineId, aError);
+  if (!bridge) {
+    return nullptr;
+  }
+  return CreateWithBridge(aWidget, std::move(bridge), aError);
+}
+
+/* static */
+RefPtr<WebRenderBridgeChild> WebRenderLayerManager::CreateBridge(
+    nsIWidget* aWidget, PCompositorBridgeChild* aCBChild,
+    wr::PipelineId aPipelineId, nsCString& aError) {
   MOZ_RELEASE_ASSERT(aWidget);
   MOZ_RELEASE_ASSERT(aCBChild);
 
@@ -98,13 +109,20 @@ RefPtr<WebRenderLayerManager> WebRenderLayerManager::Create(
     return nullptr;
   }
 
-  if (!Connect(bridge, aError)) {
-    bridge->Destroy(/* aIsSync */ false);
+  return bridge;
+}
+
+/* static */
+RefPtr<WebRenderLayerManager> WebRenderLayerManager::CreateWithBridge(
+    nsIWidget* aWidget, RefPtr<WebRenderBridgeChild> aBridge,
+    nsCString& aError) {
+  if (!Connect(aBridge, aError)) {
+    aBridge->Destroy(/* aIsSync */ false);
     return nullptr;
   }
 
   sHasInitialized = true;
-  return new WebRenderLayerManager(aWidget, bridge.forget());
+  return new WebRenderLayerManager(aWidget, aBridge.forget());
 }
 
 /* static */
