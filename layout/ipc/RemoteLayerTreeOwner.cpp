@@ -4,6 +4,7 @@
 
 #include "RemoteLayerTreeOwner.h"
 
+#include "WindowRenderer.h"
 #include "base/basictypes.h"
 #include "mozilla/PresShell.h"
 #include "mozilla/dom/BrowserParent.h"
@@ -14,9 +15,7 @@
 #include "mozilla/gfx/GPUProcessManager.h"
 #include "mozilla/layers/CompositorBridgeChild.h"
 #include "mozilla/layers/CompositorBridgeParent.h"
-#include "mozilla/layers/CompositorTypes.h"
 #include "mozilla/layers/LayerTreeLog.h"
-#include "mozilla/layers/WebRenderLayerManager.h"
 #include "mozilla/layers/WebRenderScrollData.h"
 #include "mozilla/webrender/WebRenderAPI.h"
 #include "nsContentUtils.h"
@@ -148,19 +147,6 @@ bool RemoteLayerTreeOwner::AttachWindowRenderer() {
 
 void RemoteLayerTreeOwner::OwnerContentChanged() {
   (void)AttachWindowRenderer();
-}
-
-void RemoteLayerTreeOwner::GetTextureFactoryIdentifier(
-    TextureFactoryIdentifier* aTextureFactoryIdentifier) const {
-  RefPtr<WindowRenderer> renderer =
-      mBrowserParent ? GetWindowRenderer(mBrowserParent) : nullptr;
-  // Perhaps the document containing this frame currently has no presentation?
-  if (renderer && renderer->AsWebRender()) {
-    *aTextureFactoryIdentifier =
-        renderer->AsWebRender()->GetTextureFactoryIdentifier();
-  } else {
-    *aTextureFactoryIdentifier = TextureFactoryIdentifier();
-  }
 }
 
 }  // namespace layout

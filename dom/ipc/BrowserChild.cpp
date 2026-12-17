@@ -1105,7 +1105,6 @@ mozilla::ipc::IPCResult BrowserChild::RecvShow(
 }
 
 mozilla::ipc::IPCResult BrowserChild::RecvInitRendering(
-    const TextureFactoryIdentifier& aTextureFactoryIdentifier,
     const layers::LayersId& aLayersId,
     const CompositorOptions& aCompositorOptions, const bool& aLayersConnected) {
   if (mDestroyed) [[unlikely]] {
@@ -1113,7 +1112,7 @@ mozilla::ipc::IPCResult BrowserChild::RecvInitRendering(
   }
   mLayersConnected = Some(aLayersConnected);
   mLayersConnectRequested = Some(aLayersConnected);
-  InitRenderingState(aTextureFactoryIdentifier, aLayersId, aCompositorOptions);
+  InitRenderingState(aLayersId, aCompositorOptions);
   return IPC_OK();
 }
 
@@ -3198,13 +3197,11 @@ bool BrowserChild::InitBrowserChildMessageManager() {
 }
 
 void BrowserChild::InitRenderingState(
-    const TextureFactoryIdentifier& aTextureFactoryIdentifier,
     const layers::LayersId& aLayersId,
     const CompositorOptions& aCompositorOptions) {
   mPuppetWidget->InitIMEState();
 
   MOZ_ASSERT(aLayersId.IsValid());
-  mTextureFactoryIdentifier = aTextureFactoryIdentifier;
 
   // Pushing layers transactions directly to a separate
   // compositor context.
