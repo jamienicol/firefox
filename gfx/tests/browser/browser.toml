@@ -20,6 +20,9 @@ run-if = [
   "os != 'mac'", # on Mac popup windows use basic layers so animation can't be run on the compositor
 ]
 
+["browser_remote_layer_tree_adoption.js"]
+run-if = ["fission"]
+
 ["browser_svg_masked_animation.js"]
 
 ["browser_webrender_layer_compositor_overlay.js"]
