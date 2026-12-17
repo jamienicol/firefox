@@ -45,6 +45,10 @@ sync protocol PWebRenderBridge
 
 parent:
   sync EnsureConnected() returns (WebRenderConnection connection);
+
+  // Let a ready connection run ahead of a queued vsync that would otherwise
+  // force a synchronous EnsureConnected during the first paint.
+  [ReplyPriority=control]
   async RequestRootConnection() returns (WebRenderConnection connection);
 
   async NewCompositable(CompositableHandle handle, TextureInfo info);
