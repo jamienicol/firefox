@@ -57,6 +57,7 @@
 #include "mozilla/layers/ImageBridgeChild.h"
 #include "mozilla/layers/InputAPZContext.h"
 #include "mozilla/layers/TouchActionHelper.h"
+#include "mozilla/layers/WebRenderBridgeChild.h"
 #include "mozilla/layers/WebRenderLayerManager.h"
 #include "mozilla/webrender/WebRenderTypes.h"
 #include "mozilla/widget/ScreenManager.h"
@@ -1851,7 +1852,7 @@ nsIWidget::GetCompositorVsyncDispatcher() {
   return dispatcher.forget();
 }
 
-already_AddRefed<WebRenderLayerManager> nsIWidget::CreateCompositorSession(
+already_AddRefed<WebRenderBridgeChild> nsIWidget::CreateCompositorSession(
     int aWidth, int aHeight, CompositorOptions* aOptionsOut) {
   MOZ_ASSERT(aOptionsOut);
 
@@ -1918,12 +1919,13 @@ already_AddRefed<WebRenderLayerManager> nsIWidget::CreateCompositorSession(
         this, GetDefaultScale(), options, UseExternalCompositingSurface(),
         gfx::IntSize(aWidth, aHeight), innerWindowId, &retry);
 
-    RefPtr<WebRenderLayerManager> lm;
+    RefPtr<WebRenderBridgeChild> bridge;
     if (mCompositorSession) {
       nsCString error;
-      lm = mCompositorSession->GetCompositorBridgeChild()->CreateLayerManager(
-          this, wr::AsPipelineId(mCompositorSession->RootLayerTreeId()), error);
-      if (!lm) {
+      bridge = WebRenderLayerManager::CreateBridge(
+          this, mCompositorSession->GetCompositorBridgeChild(),
+          wr::AsPipelineId(mCompositorSession->RootLayerTreeId()), error);
+      if (!bridge) {
         retry = true;
         DestroyCompositor();
         // gfxVars::UseDoubleBufferingWithCompositor() is also disabled.
@@ -1935,7 +1937,7 @@ already_AddRefed<WebRenderLayerManager> nsIWidget::CreateCompositorSession(
     // compositor can change our state (e.g. disable WebRender).
     if (mCompositorSession || !retry) {
       *aOptionsOut = options;
-      return lm.forget();
+      return bridge.forget();
     }
   } while (true);
 }
@@ -1969,19 +1971,42 @@ void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
   // thread.
   ConfigureAPZControllerThread();
 
-  CompositorOptions options;
-  RefPtr<WebRenderLayerManager> lm =
-      CreateCompositorSession(aWidth, aHeight, &options);
-  if (!lm) {
-    return;
-  }
+  do {
+    CompositorOptions options;
+    RefPtr<WebRenderBridgeChild> bridge =
+        CreateCompositorSession(aWidth, aHeight, &options);
+    if (!bridge) {
+      return;
+    }
 
+    if (auto lm = ConnectWebRenderBridge(std::move(bridge))) {
+      ConfigureCompositorSession(options);
+      PublishWindowRenderer(std::move(lm));
+      return;
+    }
+  } while (mShutdownObserver);
+}
+
+RefPtr<WebRenderLayerManager> nsIWidget::ConnectWebRenderBridge(
+    RefPtr<WebRenderBridgeChild> aBridge) {
+  nsCString error;
+  auto lm = mCompositorSession->GetCompositorBridgeChild()->CreateLayerManager(
+      this, std::move(aBridge), error);
+  if (!lm) {
+    DestroyCompositor();
+    gfx::GPUProcessManager::Get()->DisableWebRender(
+        wr::WebRenderError::INITIALIZE, error);
+  }
+  return lm;
+}
+
+void nsIWidget::ConfigureCompositorSession(const CompositorOptions& aOptions) {
   MOZ_ASSERT(mCompositorSession);
   mCompositorBridgeChild = mCompositorSession->GetCompositorBridgeChild();
   SetCompositorWidgetDelegate(
       mCompositorSession->GetCompositorWidgetDelegate());
 
-  if (options.UseAPZ()) {
+  if (aOptions.UseAPZ()) {
     mAPZC = mCompositorSession->GetAPZCTreeManager();
     ConfigureAPZCTreeManager();
   } else {
@@ -1994,9 +2019,11 @@ void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
                           Some(mInitialZoomConstraints->mConstraints));
     mInitialZoomConstraints.reset();
   }
+}
 
+void nsIWidget::PublishWindowRenderer(RefPtr<WebRenderLayerManager> aManager) {
   TextureFactoryIdentifier textureFactoryIdentifier =
-      lm->GetTextureFactoryIdentifier();
+      aManager->GetTextureFactoryIdentifier();
   MOZ_ASSERT(textureFactoryIdentifier.mParentBackend ==
              LayersBackend::LAYERS_WR);
   ImageBridgeChild::IdentifyCompositorTextureHost(textureFactoryIdentifier);
@@ -2004,7 +2031,7 @@ void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
 
   WindowUsesOMTC();
 
-  mWindowRenderer = std::move(lm);
+  mWindowRenderer = std::move(aManager);
 
   // Only track compositors for top-level windows, since other window types
   // may use the basic compositor.  Except on the OS X - see bug 1306383

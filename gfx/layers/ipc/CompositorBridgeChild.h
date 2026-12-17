@@ -42,6 +42,7 @@ class CanvasChild;
 class CompositorBridgeParent;
 class CompositorManagerChild;
 class CompositorOptions;
+class WebRenderBridgeChild;
 class WebRenderLayerManager;
 class TextureClient;
 struct FrameMetrics;
@@ -67,9 +68,9 @@ class CompositorBridgeChild final : public PCompositorBridgeChild,
 
   // Creates a layer manager for this compositor bridge. Must only be called
   // once, and only on widget compositor bridges.
-  RefPtr<WebRenderLayerManager> CreateLayerManager(nsIWidget* aWidget,
-                                                   wr::PipelineId aPipelineId,
-                                                   nsCString& aError);
+  RefPtr<WebRenderLayerManager> CreateLayerManager(
+      nsIWidget* aWidget, RefPtr<WebRenderBridgeChild> aBridge,
+      nsCString& aError);
 
   void Destroy();
 

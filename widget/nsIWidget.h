@@ -1677,8 +1677,8 @@ class nsIWidget : public nsSupportsWeakReference {
     NUMERIC_KEY_PAD = 0x01000000,  // when the key is coming from the keypad
 
     ALL_BITS = CAPS_LOCK | NUM_LOCK | SHIFT_L | SHIFT_R | CTRL_L | CTRL_R |
-               ALT_L | ALT_R | COMMAND_L | COMMAND_R | HELP | ALTGRAPH |
-               FUNCTION | NUMERIC_KEY_PAD
+        ALT_L | ALT_R | COMMAND_L | COMMAND_R | HELP | ALTGRAPH | FUNCTION |
+        NUMERIC_KEY_PAD
   };
 
   /**
@@ -2584,9 +2584,15 @@ class nsIWidget : public nsSupportsWeakReference {
 #endif
 
  private:
-  already_AddRefed<mozilla::layers::WebRenderLayerManager>
+  already_AddRefed<mozilla::layers::WebRenderBridgeChild>
   CreateCompositorSession(int aWidth, int aHeight,
                           mozilla::layers::CompositorOptions* aOptionsOut);
+  void ConfigureCompositorSession(
+      const mozilla::layers::CompositorOptions& aOptions);
+  RefPtr<mozilla::layers::WebRenderLayerManager> ConnectWebRenderBridge(
+      RefPtr<mozilla::layers::WebRenderBridgeChild> aBridge);
+  void PublishWindowRenderer(
+      RefPtr<mozilla::layers::WebRenderLayerManager> aManager);
 };
 
 MOZ_MAKE_ENUM_CLASS_BITWISE_OPERATORS(nsIWidget::NativeModifiers)

@@ -239,14 +239,15 @@ void CompositorBridgeChild::InitForWidget(uint64_t aProcessToken,
 }
 
 RefPtr<WebRenderLayerManager> CompositorBridgeChild::CreateLayerManager(
-    nsIWidget* aWidget, wr::PipelineId aPipelineId, nsCString& aError) {
+    nsIWidget* aWidget, RefPtr<WebRenderBridgeChild> aBridge,
+    nsCString& aError) {
   MOZ_RELEASE_ASSERT(NS_IsMainThread());
   MOZ_RELEASE_ASSERT(XRE_IsParentProcess(),
                      "Must only be called for widget CompositorBridgeChild");
   MOZ_RELEASE_ASSERT(!mLayerManager, "Must only be called once");
 
-  mLayerManager =
-      WebRenderLayerManager::Create(aWidget, this, aPipelineId, aError);
+  mLayerManager = WebRenderLayerManager::CreateWithBridge(
+      aWidget, std::move(aBridge), aError);
   return mLayerManager;
 }
 
