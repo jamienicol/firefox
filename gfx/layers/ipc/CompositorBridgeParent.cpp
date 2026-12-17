@@ -354,6 +354,7 @@ void CompositorBridgeParent::StopAndClearResources() {
         if (lts->mWrBridge) {
           indirectBridgeParents.emplace_back(lts->mWrBridge.forget());
         }
+        lts->mContentCompositorBridgeParent = nullptr;
         lts->mParent = nullptr;
       });
     }
@@ -880,13 +881,13 @@ void CompositorBridgeParent::ScheduleForcedComposition(
   auto layersId = wr::AsLayersId(aWrBridge->PipelineId());
 
   if (!aWrBridge->IsRootWebRenderBridgeParent()) {
-    bool ownedByOtherBridge = WithIndirectLayerTreesLock(
+    bool ownsTree = WithIndirectLayerTreesLock(
         [&](const StaticMonitorAutoLock& aProofOfLock) {
           LayerTreeState* state =
               GetLayerTreeStateUnderLock(layersId, aProofOfLock);
-          return state && state->mWrBridge && state->mWrBridge != aWrBridge;
+          return state && state->mWrBridge == aWrBridge;
         });
-    if (!ownedByOtherBridge) {
+    if (ownsTree) {
       EraseLayerState(layersId);
     }
     return;
@@ -920,7 +921,9 @@ mozilla::ipc::IPCResult CompositorBridgeParent::RecvNotifyChildRecreated(
   {
     StaticMonitorAutoLock lock(sIndirectLayerTreesLock);
 
-    if (sIndirectLayerTrees.find(aChild) != sIndirectLayerTrees.end()) {
+    // A reset can detach a registered tree before its first bridge exists.
+    auto* state = GetLayerTreeStateUnderLock(aChild, lock);
+    if (state && (state->mParent || state->mWrBridge)) {
       LAYERTREE_LOG("Layer tree {:x} cannot be recreated, it already exists",
                     aChild);
       NS_WARNING("Invalid to register the same layer tree twice");
@@ -1085,6 +1088,10 @@ mozilla::ipc::IPCResult CompositorBridgeParent::RecvAdoptChild(
   if (childWrBridge) {
     MOZ_RELEASE_ASSERT(mWrBridge);
     RefPtr<wr::WebRenderAPI> api = mWrBridge->GetWebRenderAPI();
+    if (!api) {
+      // The destination renderer failed. Recovery will reconnect the tree.
+      return IPC_OK();
+    }
     api = api->Clone();
     wr::Epoch newEpoch = childWrBridge->UpdateWebRender(
         mWrBridge->CompositorScheduler(), std::move(api),
