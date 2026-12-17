@@ -45,6 +45,7 @@ sync protocol PWebRenderBridge
 
 parent:
   sync EnsureConnected() returns (WebRenderConnection connection);
+  async RequestRootConnection() returns (WebRenderConnection connection);
 
   async NewCompositable(CompositableHandle handle, TextureInfo info);
   async ReleaseCompositable(CompositableHandle compositable);

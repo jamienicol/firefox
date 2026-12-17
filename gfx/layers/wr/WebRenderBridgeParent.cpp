@@ -463,6 +463,7 @@ void WebRenderBridgeParent::FinishInitialization(
   // all.
   mBoolParameterBits = ~gfxVars::WebRenderBoolParameters();
   UpdateBoolParameters();
+  ResolveRootConnection();
 }
 
 void WebRenderBridgeParent::FinishInitializationError(nsCString&& aError) {
@@ -480,6 +481,7 @@ void WebRenderBridgeParent::FinishInitializationError(nsCString&& aError) {
   mWidget = nullptr;
   mDestroyed = true;
   mInitError = std::move(aError);
+  ResolveRootConnection();
 #ifdef MOZ_WIDGET_ANDROID
   if (mScreenPixelsRequest) {
     mScreenPixelsRequest->mPromise->Reject(NS_ERROR_ABORT, __func__);
@@ -512,27 +514,49 @@ CompositorVsyncScheduler* WebRenderBridgeParent::CompositorScheduler() {
   return nullptr;
 }
 
-mozilla::ipc::IPCResult WebRenderBridgeParent::RecvEnsureConnected(
-    WebRenderConnection* aConnection) {
-  if (!EnsureInitialized()) {
-    aConnection->textureFactoryIdentifier() =
-        TextureFactoryIdentifier(LayersBackend::LAYERS_NONE);
-    aConnection->idNamespace() = Nothing();
-    if (mInitError.IsEmpty()) {
-      // Got destroyed after we initialized but before the handshake finished?
-      aConnection->error().AssignLiteral(
-          "FEATURE_FAILURE_WEBRENDER_INITIALIZE_RACE");
-    } else {
-      aConnection->error() = std::move(mInitError);
+WebRenderConnection WebRenderBridgeParent::GetConnection() {
+  MOZ_ASSERT(mLateInit || mDestroyed);
+  if (mDestroyed) {
+    // A synchronous request can overtake the async reply. Keep the error
+    // available to both callers.
+    nsCString error(mInitError);
+    if (error.IsEmpty()) {
+      error.AssignLiteral("FEATURE_FAILURE_WEBRENDER_INITIALIZE_RACE");
     }
-    return IPC_OK();
+    return WebRenderConnection(
+        TextureFactoryIdentifier(LayersBackend::LAYERS_NONE), Nothing(), error);
   }
 
   MOZ_ASSERT(mLateInit->mIdNamespace.mHandle != 0);
-  aConnection->textureFactoryIdentifier() = GetTextureFactoryIdentifier();
-  aConnection->idNamespace() = Some(mLateInit->mIdNamespace);
+  return WebRenderConnection(GetTextureFactoryIdentifier(),
+                             Some(mLateInit->mIdNamespace), nsCString());
+}
 
+mozilla::ipc::IPCResult WebRenderBridgeParent::RecvEnsureConnected(
+    WebRenderConnection* aConnection) {
+  EnsureInitialized();
+  *aConnection = GetConnection();
   return IPC_OK();
+}
+
+mozilla::ipc::IPCResult WebRenderBridgeParent::RecvRequestRootConnection(
+    RequestRootConnectionResolver&& aResolve) {
+  if (!IsRootWebRenderBridgeParent() || mConnectionResolver) {
+    return IPC_FAIL(this, "Unexpected root WebRender connection request");
+  }
+
+  mConnectionResolver = std::move(aResolve);
+  if (mLateInit || mDestroyed) {
+    ResolveRootConnection();
+  }
+  return IPC_OK();
+}
+
+void WebRenderBridgeParent::ResolveRootConnection() {
+  if (mConnectionResolver) {
+    mConnectionResolver(GetConnection());
+    mConnectionResolver = nullptr;
+  }
 }
 
 mozilla::ipc::IPCResult WebRenderBridgeParent::RecvShutdown() {
