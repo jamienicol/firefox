@@ -5,6 +5,8 @@
 #ifndef mozilla_layers_WebRenderBridgeChild_h
 #define mozilla_layers_WebRenderBridgeChild_h
 
+#include <memory>
+
 #include "mozilla/layers/CompositableForwarder.h"
 #include "mozilla/layers/PWebRenderBridgeChild.h"
 #include "nsHashKeys.h"
@@ -163,6 +165,10 @@ class WebRenderBridgeChild final : public PWebRenderBridgeChild,
   void StopCaptureSequence();
 
   bool EnsureConnected(WebRenderConnection* aConnection);
+#ifdef MOZ_WIDGET_ANDROID
+  void SetRootConnection(WebRenderConnection&& aConnection);
+  bool HasRootConnection() const { return !!mRootConnection; }
+#endif
 
  private:
   friend class CompositorBridgeChild;
@@ -210,6 +216,9 @@ class WebRenderBridgeChild final : public PWebRenderBridgeChild,
   nsTHashMap<nsUint64HashKey, CompositableClient*> mCompositables;
   bool mIsInTransaction;
   bool mIsInClearCachedResources;
+#ifdef MOZ_WIDGET_ANDROID
+  std::unique_ptr<WebRenderConnection> mRootConnection;
+#endif
   wr::IdNamespace mIdNamespace;
   uint32_t mResourceId;
   wr::PipelineId mPipelineId;

@@ -8491,6 +8491,13 @@
   value: false
   mirror: once
 
+# At Android startup, connect the root WebRender bridge when initialization
+# completes or when the first paint needs it, whichever comes first.
+- name: gfx.webrender.defer-android-connection
+  type: bool
+  value: true
+  mirror: once
+
 # Experimental paused-window memory trimming. 0 disables trimming, 1 releases
 # inactive WebRender render targets, and 2 also releases transient upload
 # buffers when a renderer is paused.

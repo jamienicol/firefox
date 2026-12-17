@@ -594,7 +594,23 @@ void WebRenderBridgeChild::StopCaptureSequence() {
   this->SendStopCaptureSequence();
 }
 
+#ifdef MOZ_WIDGET_ANDROID
+void WebRenderBridgeChild::SetRootConnection(
+    WebRenderConnection&& aConnection) {
+  MOZ_ASSERT(!mManager && !mRootConnection);
+  mRootConnection =
+      std::make_unique<WebRenderConnection>(std::move(aConnection));
+}
+#endif
+
 bool WebRenderBridgeChild::EnsureConnected(WebRenderConnection* aConnection) {
+#ifdef MOZ_WIDGET_ANDROID
+  if (mRootConnection) {
+    *aConnection = std::move(*mRootConnection);
+    mRootConnection = nullptr;
+    return true;
+  }
+#endif
   auto* manager = CompositorManagerChild::GetInstance();
   if (XRE_IsParentProcess()) {
     manager->SetSyncIPCStartTimeStamp();
