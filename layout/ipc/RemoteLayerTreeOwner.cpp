@@ -30,7 +30,8 @@ using namespace mozilla::layers;
 namespace mozilla {
 namespace layout {
 
-static RefPtr<nsIWidget> GetEmbeddingWidget(BrowserParent* aBrowserParent) {
+static RefPtr<nsIWidget> GetEmbeddingWidget(BrowserParent* aBrowserParent,
+                                            bool aInitializing = false) {
   RefPtr<Element> element =
       aBrowserParent ? aBrowserParent->GetOwnerElement() : nullptr;
   if (!element) {
@@ -38,9 +39,14 @@ static RefPtr<nsIWidget> GetEmbeddingWidget(BrowserParent* aBrowserParent) {
   }
 
   // GetWindowRenderer can create the compositor session or a fallback renderer.
-  auto ensureRenderer = [](nsIWidget* aWidget) {
-    return aWidget &&
-           (aWidget->GetRemoteRenderer() || aWidget->GetWindowRenderer());
+  auto ensureRenderer = [aInitializing](nsIWidget* aWidget) {
+    if (!aWidget) {
+      return false;
+    }
+    if (aInitializing) {
+      aWidget->PrepareForRemoteLayerTree();
+    }
+    return aWidget->GetRemoteRenderer() || aWidget->GetWindowRenderer();
   };
   RefPtr<nsIWidget> widget = nsContentUtils::WidgetForContent(element);
   if (!ensureRenderer(widget)) {
@@ -94,7 +100,7 @@ bool RemoteLayerTreeOwner::Initialize(BrowserParent* aBrowserParent) {
   }
 
   mBrowserParent = aBrowserParent;
-  auto widget = GetEmbeddingWidget(mBrowserParent);
+  auto widget = GetEmbeddingWidget(mBrowserParent, /* aInitializing */ true);
   auto [compositor, rootId] = GetWidgetCompositor(widget);
   mTabChildID = mBrowserParent->Manager()->ChildID();
 

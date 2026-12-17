@@ -49,6 +49,7 @@
 #include "mozilla/ProfilerLabels.h"
 #include "mozilla/ScopeExit.h"
 #include "mozilla/StaticPrefs_android.h"
+#include "mozilla/StaticPrefs_gfx.h"
 #include "mozilla/StaticPrefs_ui.h"
 #include "mozilla/StaticPrefs_widget.h"
 #include "mozilla/TouchEvents.h"
@@ -87,6 +88,7 @@
 #include "mozilla/layers/CompositorOGL.h"
 #include "mozilla/layers/CompositorSession.h"
 #include "mozilla/layers/IAPZCTreeManager.h"
+#include "mozilla/layers/LayerTreeLog.h"
 #include "mozilla/layers/LayersTypes.h"
 #include "mozilla/layers/UiCompositorControllerChild.h"
 #include "mozilla/net/AsyncUrlChannelClassifier.h"
@@ -2916,7 +2918,7 @@ void nsWindow::RedrawAll() {
 }
 
 RefPtr<UiCompositorControllerChild> nsWindow::GetUiCompositorControllerChild() {
-  return mCompositorSession
+  return mCompositorSession && !mPendingWrBridge
              ? mCompositorSession->GetUiCompositorControllerChild()
              : nullptr;
 }
@@ -3243,8 +3245,15 @@ mozilla::WindowRenderer* nsWindow::GetWindowRenderer() {
   return mWindowRenderer;
 }
 
-void nsWindow::CreateLayerManager() {
-  if (mWindowRenderer) {
+void nsWindow::PrepareForRemoteLayerTree() {
+  if (StaticPrefs::gfx_webrender_defer_android_connection_AtStartup() &&
+      !mWindowRenderer && !mCompositorSession) {
+    CreateLayerManager(/* aDeferConnection */ true);
+  }
+}
+
+void nsWindow::CreateLayerManager(bool aDeferConnection) {
+  if (mWindowRenderer || !mShutdownObserver) {
     return;
   }
 
@@ -3259,7 +3268,32 @@ void nsWindow::CreateLayerManager() {
 
   if (ShouldUseOffMainThreadCompositing()) {
     LayoutDeviceIntRect rect = GetBounds();
-    CreateCompositor(rect.Width(), rect.Height());
+    if (mPendingWrBridge) {
+      PROFILER_MARKER_UNTYPED("Connect deferred WebRender bridge", GRAPHICS,
+                              MarkerStack::Capture());
+      LAYERTREE_LOG("Connecting deferred root {:x} on renderer request",
+                    GetRootLayerId());
+    }
+    CreateCompositorInternal(rect.Width(), rect.Height(), aDeferConnection);
+    if (mPendingWrBridge) {
+      const auto root = GetRootLayerId();
+      LAYERTREE_LOG("Deferred WebRender connection for root {:x}", root);
+      // A paused window may never request a paint. Finish on idle as well.
+      nsresult rv = NS_DispatchToCurrentThreadQueue(
+          NS_NewRunnableFunction(
+              "nsWindow::FinishDeferredConnection",
+              [self = RefPtr{this}, root] {
+                if (self->mPendingWrBridge && self->GetRootLayerId() == root) {
+                  LAYERTREE_LOG("Finishing deferred root {:x} on idle", root);
+                  self->GetWindowRenderer();
+                }
+              }),
+          100, EventQueuePriority::Idle);
+      if (NS_FAILED(rv)) {
+        GetWindowRenderer();
+      }
+      return;
+    }
     if (mWindowRenderer) {
       if (mLayerViewSupport.IsAttached()) {
         DispatchToUiThread(

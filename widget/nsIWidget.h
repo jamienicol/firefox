@@ -2336,6 +2336,8 @@ class nsIWidget : public nsSupportsWeakReference {
    */
   virtual CompositorBridgeChild* GetRemoteRenderer();
 
+  virtual void PrepareForRemoteLayerTree() {}
+
   /**
    * If there is a remote renderer, pause or resume it.
    */
@@ -2506,6 +2508,11 @@ class nsIWidget : public nsSupportsWeakReference {
   nsIWidgetListener* mWidgetListener = nullptr;
   nsIWidgetListener* mAttachedWidgetListener = nullptr;
   nsIWidgetListener* mPreviouslyAttachedWidgetListener = nullptr;
+  void CreateCompositorInternal(int aWidth, int aHeight, bool aDeferConnection);
+#ifdef MOZ_WIDGET_ANDROID
+  RefPtr<mozilla::layers::WebRenderBridgeChild> mPendingWrBridge;
+#endif
+
   RefPtr<WindowRenderer> mWindowRenderer;
   RefPtr<CompositorSession> mCompositorSession;
   RefPtr<CompositorBridgeChild> mCompositorBridgeChild;
