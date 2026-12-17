@@ -530,9 +530,7 @@ WindowRenderer* PuppetWidget::GetWindowRenderer() {
 
 void PuppetWidget::SetRemoteLayerManager(WebRenderLayerManager* aManager) {
   // Force the old LM to self destruct, otherwise if the reference dangles we
-  // could fail to revoke the most recent transaction. We only want to replace
-  // it if we successfully create its successor because a partially initialized
-  // layer manager is worse than a fully initialized but shutdown layer manager.
+  // could fail to revoke the most recent transaction.
   DestroyLayerManager();
   mWindowRenderer = aManager;
 }
@@ -879,6 +877,9 @@ PuppetWidget::WidgetPaintTask::Run() {
 
 void PuppetWidget::Paint() {
   mWidgetPaintTask.Revoke();
+  if (mBrowserChild && mBrowserChild->IsWaitingForLayerManager()) {
+    return;
+  }
 
   RefPtr<PuppetWidget> strongThis(this);
   if (auto* listener = GetPaintListener()) {
@@ -909,7 +910,8 @@ void PuppetWidget::PerformHapticFeedback(mozilla::HapticFeedbackType aType) {
 bool PuppetWidget::NeedsPaint() {
   // e10s popups are handled by the parent process, so never should be painted
   // here
-  return mVisible;
+  return mVisible &&
+         !(mBrowserChild && mBrowserChild->IsWaitingForLayerManager());
 }
 
 LayoutDeviceIntPoint PuppetWidget::GetChromeOffset() {

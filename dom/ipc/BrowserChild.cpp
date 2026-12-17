@@ -755,6 +755,7 @@ void BrowserChild::DestroyWindow() {
     mWebBrowser->Close();
   }
 
+  CancelPendingBridge(false);
   if (mPuppetWidget) {
     mPuppetWidget->Destroy();
   }
@@ -1111,7 +1112,7 @@ mozilla::ipc::IPCResult BrowserChild::RecvInitRendering(
   if (mDestroyed) [[unlikely]] {
     return IPC_OK();
   }
-  mLayersConnected = Some(aLayersConnected);
+  mLayersConnected = Some(false);
   mLayersConnectRequested = Some(aLayersConnected);
   InitRenderingState(aLayersId, aCompositorOptions);
   return IPC_OK();
@@ -3225,28 +3226,11 @@ void BrowserChild::InitRenderingState(
     mLayersId = aLayersId;
   }
 
-  // Depending on timing, we might paint too early and fall back to basic
-  // layers. CreateRemoteLayerManager will destroy us if we manage to get a
-  // remote layer manager though, so that's fine.
   MOZ_ASSERT(!mPuppetWidget->HasWindowRenderer() ||
-             mPuppetWidget->GetWindowRenderer()->GetBackendType() ==
-                 layers::LayersBackend::LAYERS_NONE);
-  bool success = false;
-  if (mLayersConnected == Some(true)) {
-    success = CreateRemoteLayerManager();
+             mPuppetWidget->GetWindowRenderer()->AsFallback());
+  if (mLayersConnectRequested == Some(true)) {
+    CreateRemoteLayerManager(false);
   }
-
-  if (success) {
-    MOZ_ASSERT(mLayersConnected == Some(true));
-    // Succeeded to create "remote" layer manager
-    ImageBridgeChild::IdentifyCompositorTextureHost(mTextureFactoryIdentifier);
-    gfx::VRManagerChild::IdentifyTextureHost(mTextureFactoryIdentifier);
-    InitAPZState();
-  } else {
-    mLayersConnected = Some(false);
-  }
-  LAYERTREE_LOG("BrowserChild layer tree {:x} initialized, connected {}",
-                aLayersId, success);
 
   nsCOMPtr<nsIObserverService> observerService =
       mozilla::services::GetObserverService();
@@ -3256,25 +3240,74 @@ void BrowserChild::InitRenderingState(
   }
 }
 
-bool BrowserChild::CreateRemoteLayerManager() {
+void BrowserChild::CancelPendingBridge(bool aSync) {
+  if (RefPtr<WebRenderBridgeChild> bridge = mPendingBridge.forget()) {
+    bridge->Destroy(aSync);
+  }
+}
+
+void BrowserChild::CreateRemoteLayerManager(bool aReinitialize) {
+  MOZ_ASSERT(!mPendingBridge);
   auto* cbc = CompositorBridgeChild::Get();
   if (!cbc) {
-    return false;
+    return;
   }
   nsCString error;
   auto bridge = WebRenderLayerManager::CreateBridge(
       mPuppetWidget, cbc, wr::AsPipelineId(mLayersId), error);
   if (!bridge) {
-    return false;
+    return;
   }
-  if (!WebRenderLayerManager::Connect(bridge, error)) {
-    bridge->Destroy(false);
-    return false;
+  if (!WebRenderLayerManager::UseAsyncInitialization()) {
+    if (!WebRenderLayerManager::Connect(bridge, error)) {
+      bridge->Destroy(false);
+      return;
+    }
+    InitAPZState();
+    FinishRemoteLayerManager(bridge, aReinitialize);
+    return;
   }
-  auto lm = WebRenderLayerManager::Create(mPuppetWidget, bridge);
-  mTextureFactoryIdentifier = lm->GetTextureFactoryIdentifier();
+
+  mPendingBridge = bridge;
+  InitAPZState();
+  WebRenderLayerManager::ConnectAsync(bridge)->Then(
+      GetCurrentSerialEventTarget(), __func__,
+      [self = RefPtr{this}, bridge, aReinitialize](
+          WebRenderLayerManager::ConnectionPromise::ResolveOrRejectValue&&
+              aResult) {
+        if (self->mPendingBridge != bridge) {
+          return;
+        }
+        self->mPendingBridge = nullptr;
+        if (aResult.IsResolve() && !self->mDestroyed && bridge->IPCOpen() &&
+            bridge->GetCompositorBridgeChild() ==
+                CompositorBridgeChild::Get()) {
+          self->FinishRemoteLayerManager(bridge, aReinitialize);
+        } else {
+          bridge->Destroy(false);
+        }
+      });
+}
+
+void BrowserChild::FinishRemoteLayerManager(WebRenderBridgeChild* aBridge,
+                                            bool aReinitialize) {
+  auto lm = WebRenderLayerManager::Create(mPuppetWidget, aBridge);
   mPuppetWidget->SetRemoteLayerManager(lm);
-  return true;
+  mLayersConnected = Some(true);
+  const auto identifier = lm->GetTextureFactoryIdentifier();
+  ImageBridgeChild::IdentifyCompositorTextureHost(identifier);
+  gfx::VRManagerChild::IdentifyTextureHost(identifier);
+  LAYERTREE_LOG("BrowserChild layer tree {:x} connected", mLayersId);
+
+  if (aReinitialize) {
+    if (nsCOMPtr<Document> doc = GetTopLevelDocument()) {
+      doc->NotifyLayerManagerRecreated();
+    }
+  }
+  if (mRenderLayers &&
+      (aReinitialize || WebRenderLayerManager::UseAsyncInitialization())) {
+    SchedulePaint();
+  }
 }
 
 void BrowserChild::InitAPZState() {
@@ -3571,7 +3604,11 @@ void BrowserChild::ReinitRendering() {
     return;
   }
 
-  bool success = false;
+  CancelPendingBridge(false);
+  mLayersConnected = Some(false);
+  if (WebRenderLayerManager::UseAsyncInitialization()) {
+    mPuppetWidget->SetRemoteLayerManager(nullptr);
+  }
   // Before we establish a new PLayerTransaction, we must connect our layer tree
   // id, CompositorBridge, and the widget compositor all together again.
   // Normally this happens in BrowserParent before BrowserChild is given
@@ -3583,36 +3620,14 @@ void BrowserChild::ReinitRendering() {
   // PLayerTransaction constructor message arrives on the cross-process
   // compositor bridge.
   Maybe<CompositorOptions> options;
-  SendEnsureLayersConnected(&options);
-  if (options) {
+  if (SendEnsureLayersConnected(&options) && options && !mDestroyed) {
     mCompositorOptions = options;
-    if (CompositorBridgeChild::Get()) {
-      success = CreateRemoteLayerManager();
-    }
-  }
-
-  LAYERTREE_LOG("BrowserChild layer tree {:x} reinitialized, connected {}",
-                mLayersId, success);
-  if (!success) {
-    NS_WARNING("failed to recreate layer manager");
-    return;
-  }
-
-  mLayersConnected = Some(true);
-  ImageBridgeChild::IdentifyCompositorTextureHost(mTextureFactoryIdentifier);
-  gfx::VRManagerChild::IdentifyTextureHost(mTextureFactoryIdentifier);
-
-  InitAPZState();
-  if (nsCOMPtr<Document> doc = GetTopLevelDocument()) {
-    doc->NotifyLayerManagerRecreated();
-  }
-
-  if (mRenderLayers) {
-    SchedulePaint();
+    CreateRemoteLayerManager(true);
   }
 }
 
 void BrowserChild::ReinitRenderingForDeviceReset() {
+  CancelPendingBridge(true);
   LAYERTREE_LOG("BrowserChild layer tree {:x} reinitializing for device reset",
                 mLayersId);
   RefPtr<WebRenderLayerManager> lm =
