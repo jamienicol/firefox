@@ -37,6 +37,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSession.ContentDelegate
 import org.mozilla.geckoview.GeckoSession.ProgressDelegate
 import org.mozilla.geckoview.test.rule.GeckoSessionTestRule.AssertCalled
+import org.mozilla.geckoview.test.rule.GeckoSessionTestRule.ClosedSessionAtStart
 import org.mozilla.geckoview.test.rule.GeckoSessionTestRule.WithDisplay
 import org.mozilla.geckoview.test.util.UiThreadUtils
 
@@ -103,17 +104,36 @@ class ScreenshotTest : BaseSessionTest() {
         }
     }
 
-    @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
-    @Test
-    fun capturePixelsSucceeds() {
-        val screenshotFile = getComparisonScreenshot(SCREEN_WIDTH, SCREEN_HEIGHT)
-
+    private fun loadColorsAndWaitForPaint() {
         mainSession.loadTestPath(COLORS_HTML_PATH)
         sessionRule.waitUntilCalled(
             object : ContentDelegate {
                 @AssertCalled(count = 1) override fun onFirstContentfulPaint(session: GeckoSession) {}
             }
         )
+    }
+
+    @ClosedSessionAtStart
+    @WithDisplay(height = 100, width = 100)
+    @Test
+    fun replaceDisplayDuringOpen() {
+        mainSession.open(sessionRule.runtime)
+        mainSession.releaseDisplay()
+        mainSession.addDisplay(SCREEN_WIDTH, SCREEN_HEIGHT)
+        loadColorsAndWaitForPaint()
+        mainSession.promiseAllPaintsDone()
+
+        assertScreenshotResult(
+            requireNotNull(sessionRule.display).capturePixels(),
+            getComparisonScreenshot(SCREEN_WIDTH, SCREEN_HEIGHT),
+        )
+    }
+
+    @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
+    @Test
+    fun capturePixelsSucceeds() {
+        val screenshotFile = getComparisonScreenshot(SCREEN_WIDTH, SCREEN_HEIGHT)
+        loadColorsAndWaitForPaint()
 
         sessionRule.display?.let {
             assertScreenshotResult(it.capturePixels(), screenshotFile)
@@ -124,13 +144,7 @@ class ScreenshotTest : BaseSessionTest() {
     @Test
     fun capturePixelsCanBeCalledMultipleTimes() {
         val screenshotFile = getComparisonScreenshot(SCREEN_WIDTH, SCREEN_HEIGHT)
-
-        mainSession.loadTestPath(COLORS_HTML_PATH)
-        sessionRule.waitUntilCalled(
-            object : ContentDelegate {
-                @AssertCalled(count = 1) override fun onFirstContentfulPaint(session: GeckoSession) {}
-            }
-        )
+        loadColorsAndWaitForPaint()
 
         sessionRule.display?.let {
             val call1 = it.capturePixels()
