@@ -58,13 +58,12 @@ class WebRenderLayerManager final : public WindowRenderer {
   NS_INLINE_DECL_REFCOUNTING(WebRenderLayerManager, final)
 
  public:
-  static RefPtr<WebRenderLayerManager> Create(nsIWidget* aWidget,
-                                              PCompositorBridgeChild* aCBChild,
-                                              wr::PipelineId aPipelineId,
-                                              nsCString& aError);
-
-  bool Initialize(TextureFactoryIdentifier* aTextureFactoryIdentifier,
-                  nsCString& aError);
+  static RefPtr<WebRenderBridgeChild> CreateBridge(
+      nsIWidget* aWidget, PCompositorBridgeChild* aCBChild,
+      wr::PipelineId aPipelineId, nsCString& aError);
+  static bool Connect(WebRenderBridgeChild* aBridge, nsCString& aError);
+  static RefPtr<WebRenderLayerManager> Create(
+      nsIWidget* aWidget, RefPtr<WebRenderBridgeChild> aConnectedBridge);
 
   void Destroy() override;
   bool IsDestroyed() { return mDestroyed; }
@@ -214,6 +213,11 @@ class WebRenderLayerManager final : public WindowRenderer {
 #endif
 
  private:
+  static bool FinishConnection(WebRenderBridgeChild* aBridge,
+                               const TextureFactoryIdentifier& aIdentifier,
+                               const wr::MaybeIdNamespace& aNamespace,
+                               nsCString& aError);
+
   explicit WebRenderLayerManager(
       nsIWidget* aWidget, already_AddRefed<WebRenderBridgeChild> aWrChild);
 
@@ -227,7 +231,7 @@ class WebRenderLayerManager final : public WindowRenderer {
   nsIWidget* MOZ_NON_OWNING_REF mWidget;
 
   RefPtr<WebRenderBridgeChild> mWrChild;
-  bool mHasFlushedThisChild;
+  bool mHasFlushedThisChild = false;
 
   RefPtr<TransactionIdAllocator> mTransactionIdAllocator;
   TransactionId mLatestTransactionId;

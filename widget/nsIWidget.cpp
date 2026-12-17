@@ -57,6 +57,7 @@
 #include "mozilla/layers/ImageBridgeChild.h"
 #include "mozilla/layers/InputAPZContext.h"
 #include "mozilla/layers/TouchActionHelper.h"
+#include "mozilla/layers/WebRenderBridgeChild.h"
 #include "mozilla/layers/WebRenderLayerManager.h"
 #include "mozilla/webrender/WebRenderTypes.h"
 #include "mozilla/widget/ScreenManager.h"
@@ -1851,7 +1852,7 @@ nsIWidget::GetCompositorVsyncDispatcher() {
   return dispatcher.forget();
 }
 
-already_AddRefed<WebRenderLayerManager> nsIWidget::CreateCompositorSession(
+already_AddRefed<WebRenderBridgeChild> nsIWidget::CreateCompositorSession(
     int aWidth, int aHeight, CompositorOptions* aOptionsOut) {
   MOZ_ASSERT(aOptionsOut);
 
@@ -1918,16 +1919,13 @@ already_AddRefed<WebRenderLayerManager> nsIWidget::CreateCompositorSession(
         this, GetDefaultScale(), options, UseExternalCompositingSurface(),
         gfx::IntSize(aWidth, aHeight), innerWindowId, &retry);
 
-    RefPtr<WebRenderLayerManager> lm;
+    RefPtr<WebRenderBridgeChild> bridge;
     if (mCompositorSession) {
       nsCString error;
-      TextureFactoryIdentifier textureFactoryIdentifier;
-      lm = mCompositorSession->GetCompositorBridgeChild()->CreateLayerManager(
-          this, wr::AsPipelineId(mCompositorSession->RootLayerTreeId()), error);
-      if (lm) {
-        lm->Initialize(&textureFactoryIdentifier, error);
-      }
-      if (textureFactoryIdentifier.mParentBackend != LayersBackend::LAYERS_WR) {
+      bridge = WebRenderLayerManager::CreateBridge(
+          this, mCompositorSession->GetCompositorBridgeChild(),
+          wr::AsPipelineId(mCompositorSession->RootLayerTreeId()), error);
+      if (!bridge || !WebRenderLayerManager::Connect(bridge, error)) {
         retry = true;
         DestroyCompositor();
         // gfxVars::UseDoubleBufferingWithCompositor() is also disabled.
@@ -1939,7 +1937,7 @@ already_AddRefed<WebRenderLayerManager> nsIWidget::CreateCompositorSession(
     // compositor can change our state (e.g. disable WebRender).
     if (mCompositorSession || !retry) {
       *aOptionsOut = options;
-      return lm.forget();
+      return bridge.forget();
     }
   } while (true);
 }
@@ -1974,9 +1972,9 @@ void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
   ConfigureAPZControllerThread();
 
   CompositorOptions options;
-  RefPtr<WebRenderLayerManager> lm =
+  RefPtr<WebRenderBridgeChild> bridge =
       CreateCompositorSession(aWidth, aHeight, &options);
-  if (!lm) {
+  if (!bridge) {
     return;
   }
 
@@ -1999,6 +1997,12 @@ void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
     mInitialZoomConstraints.reset();
   }
 
+  InstallWebRenderLayerManager(bridge);
+}
+
+void nsIWidget::InstallWebRenderLayerManager(WebRenderBridgeChild* aBridge) {
+  auto lm = WebRenderLayerManager::Create(this, aBridge);
+  mCompositorBridgeChild->SetLayerManager(lm);
   TextureFactoryIdentifier textureFactoryIdentifier =
       lm->GetTextureFactoryIdentifier();
   MOZ_ASSERT(textureFactoryIdentifier.mParentBackend ==

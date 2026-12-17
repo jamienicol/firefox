@@ -76,6 +76,7 @@
 #include "mozilla/layers/InputAPZContext.h"
 #include "mozilla/layers/LayerTreeLog.h"
 #include "mozilla/layers/TouchActionHelper.h"
+#include "mozilla/layers/WebRenderBridgeChild.h"
 #include "mozilla/layers/WebRenderLayerManager.h"
 #include "mozilla/widget/ScreenManager.h"
 #include "mozilla/widget/WidgetLogging.h"
@@ -3256,11 +3257,24 @@ void BrowserChild::InitRenderingState(
 }
 
 bool BrowserChild::CreateRemoteLayerManager() {
-  return mPuppetWidget->CreateRemoteLayerManager(
-      [&](WebRenderLayerManager* aLayerManager) -> bool {
-        nsCString error;
-        return aLayerManager->Initialize(&mTextureFactoryIdentifier, error);
-      });
+  auto* cbc = CompositorBridgeChild::Get();
+  if (!cbc) {
+    return false;
+  }
+  nsCString error;
+  auto bridge = WebRenderLayerManager::CreateBridge(
+      mPuppetWidget, cbc, wr::AsPipelineId(mLayersId), error);
+  if (!bridge) {
+    return false;
+  }
+  if (!WebRenderLayerManager::Connect(bridge, error)) {
+    bridge->Destroy(false);
+    return false;
+  }
+  auto lm = WebRenderLayerManager::Create(mPuppetWidget, bridge);
+  mTextureFactoryIdentifier = lm->GetTextureFactoryIdentifier();
+  mPuppetWidget->SetRemoteLayerManager(lm);
+  return true;
 }
 
 void BrowserChild::InitAPZState() {

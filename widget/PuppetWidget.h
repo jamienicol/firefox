@@ -164,13 +164,7 @@ class PuppetWidget final : public nsIWidget,
 
   WindowRenderer* GetWindowRenderer() override;
 
-  // This is used for creating remote layer managers and for re-creating
-  // them after a compositor reset. The lambda aInitializeFunc is used to
-  // perform any caller-required initialization for the newly created layer
-  // manager; in the event of a failure, return false and it will destroy the
-  // new layer manager without changing the state of the widget.
-  bool CreateRemoteLayerManager(
-      const std::function<bool(WebRenderLayerManager*)>& aInitializeFunc);
+  void SetRemoteLayerManager(WebRenderLayerManager* aManager);
 
   void SetInputContext(const InputContext& aContext,
                        const InputContextAction& aAction) override;

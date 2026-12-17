@@ -528,28 +528,13 @@ WindowRenderer* PuppetWidget::GetWindowRenderer() {
   return mWindowRenderer;
 }
 
-bool PuppetWidget::CreateRemoteLayerManager(
-    const std::function<bool(WebRenderLayerManager*)>& aInitializeFunc) {
-  MOZ_ASSERT(mBrowserChild);
-  auto* const cbc = CompositorBridgeChild::Get();
-  if (!cbc) {
-    return false;
-  }
-
-  nsCString error;
-  RefPtr<WebRenderLayerManager> lm = WebRenderLayerManager::Create(
-      this, cbc, wr::AsPipelineId(mBrowserChild->GetLayersId()), error);
-  if (!lm || !aInitializeFunc(lm)) {
-    return false;
-  }
-
+void PuppetWidget::SetRemoteLayerManager(WebRenderLayerManager* aManager) {
   // Force the old LM to self destruct, otherwise if the reference dangles we
   // could fail to revoke the most recent transaction. We only want to replace
   // it if we successfully create its successor because a partially initialized
   // layer manager is worse than a fully initialized but shutdown layer manager.
   DestroyLayerManager();
-  mWindowRenderer = std::move(lm);
-  return true;
+  mWindowRenderer = aManager;
 }
 
 nsresult PuppetWidget::RequestIMEToCommitComposition(bool aCancel) {

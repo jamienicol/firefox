@@ -65,11 +65,7 @@ class CompositorBridgeChild final : public PCompositorBridgeChild,
 
   void InitForWidget(uint64_t aProcessToken, uint32_t aNamespace);
 
-  // Creates a layer manager for this compositor bridge. Must only be called
-  // once, and only on widget compositor bridges.
-  RefPtr<WebRenderLayerManager> CreateLayerManager(nsIWidget* aWidget,
-                                                   wr::PipelineId aPipelineId,
-                                                   nsCString& aError);
+  void SetLayerManager(WebRenderLayerManager* aManager);
 
   void Destroy();
 

@@ -2586,7 +2586,9 @@ class nsIWidget : public nsSupportsWeakReference {
 #endif
 
  private:
-  already_AddRefed<mozilla::layers::WebRenderLayerManager>
+  void InstallWebRenderLayerManager(
+      mozilla::layers::WebRenderBridgeChild* aBridge);
+  already_AddRefed<mozilla::layers::WebRenderBridgeChild>
   CreateCompositorSession(int aWidth, int aHeight,
                           mozilla::layers::CompositorOptions* aOptionsOut);
 };
