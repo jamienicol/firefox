@@ -217,17 +217,11 @@ ContentCompositorBridgeParent::RecvCheckAndClearWRDidRasterize(
     return IPC_OK();
   }
 
-  // Forward to the parent compositor which owns the renderer
   RefPtr<wr::WebRenderAPI> api;
-  CompositorBridgeParent::WithIndirectLayerTreesLock(
-      [&](const StaticMonitorAutoLock& aProofOfLock) {
-        LayersId rootId = state->mParent->RootLayerTreeId();
-        const CompositorBridgeParent::LayerTreeState& rootState =
-            CompositorBridgeParent::EnsureLayerTreeStateUnderLock(rootId,
-                                                                  aProofOfLock);
-        if (rootState.mWrBridge) {
-          api = rootState.mWrBridge->GetWebRenderAPI();
-        }
+  CompositorBridgeParent::CallWithLayerTreeState(
+      state->mParent->RootLayerTreeId(),
+      [&](const CompositorBridgeParent::LayerTreeState& aRoot) {
+        api = aRoot.mWebRenderAPI;
       });
 
   if (api) {
