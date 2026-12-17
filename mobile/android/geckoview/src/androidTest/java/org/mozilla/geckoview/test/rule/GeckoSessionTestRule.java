@@ -3000,6 +3000,11 @@ public class GeckoSessionTestRule implements TestRule {
         });
   }
 
+  /** Simulates a graphics device reset without killing the GPU process. */
+  public void triggerDeviceReset(final GeckoSession session) {
+    webExtensionApiCall(session, "TriggerDeviceReset", null);
+  }
+
   /** Returns true if Gecko is using a GPU process. */
   public boolean usingGpuProcess() {
     return (Boolean) webExtensionApiCall("UsingGpuProcess", null);

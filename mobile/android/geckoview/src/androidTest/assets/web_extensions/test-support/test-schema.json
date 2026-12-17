@@ -332,6 +332,19 @@
       },
 
       {
+        "name": "triggerDeviceReset",
+        "type": "function",
+        "async": true,
+        "description": "Simulate a graphics device reset in the parent process.",
+        "parameters": [
+          {
+            "type": "number",
+            "name": "tabId"
+          }
+        ]
+      },
+
+      {
         "name": "killGpuProcess",
         "type": "function",
         "async": true,

@@ -137,6 +137,12 @@ class ScreenshotTest : BaseSessionTest() {
         checkCompositorRecovery { sessionRule.killGpuProcess() }
     }
 
+    @WithDisplay(height = SCREEN_HEIGHT, width = SCREEN_WIDTH)
+    @Test
+    fun capturePixelsAfterDeviceReset() {
+        checkCompositorRecovery { sessionRule.triggerDeviceReset(mainSession) }
+    }
+
     private fun checkCompositorRecovery(reset: () -> Unit) {
         val display = requireNotNull(sessionRule.display)
         val expected = getComparisonScreenshot(SCREEN_WIDTH, SCREEN_HEIGHT)
