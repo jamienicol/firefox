@@ -60,7 +60,7 @@ class RemoteLayerTreeOwner final {
   CompositorOptions mCompositorOptions;
 
   dom::BrowserParent* mBrowserParent;
-  RefPtr<WindowRenderer> mWindowRenderer;
+  LayersId mAttachedRootId;
 
   bool mInitialized;
   // A flag that indicates whether or not the compositor knows about the
