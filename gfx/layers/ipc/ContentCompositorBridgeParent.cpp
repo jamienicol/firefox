@@ -99,7 +99,7 @@ ContentCompositorBridgeParent::AllocPWebRenderBridgeParent(
         CompositorBridgeParent::LayerTreeState& state =
             CompositorBridgeParent::EnsureLayerTreeStateUnderLock(layersId,
                                                                   aProofOfLock);
-        if (state.mWrBridge) {
+        if (state.mWrBridge || state.mPendingWrBridge) {
           return true;
         }
         cbp = state.mParent;
@@ -118,12 +118,7 @@ ContentCompositorBridgeParent::AllocPWebRenderBridgeParent(
     return nullptr;
   }
 
-  RefPtr<wr::WebRenderAPI> api;
-  if (root) {
-    api = root->GetWebRenderAPI();
-  }
-
-  if (!root || !api) {
+  if (!root) {
     // This could happen when this function is called after
     // CompositorBridgeParent destruction. This was observed during Tab move
     // between different windows.
@@ -138,18 +133,18 @@ ContentCompositorBridgeParent::AllocPWebRenderBridgeParent(
                                                   std::move(error));
   }
 
-  RefPtr<AsyncImagePipelineManager> holder = root->AsyncImageManager();
-  if (holder->HasLivePipeline(aPipelineId)) {
-    NS_ERROR(
-        "Pipeline already in use in AllocPWebRenderBridgeParent; dropping "
-        "message...");
-    return nullptr;
+  if (!root->IsInitializing()) {
+    auto* holder = root->AsyncImageManager();
+    if (holder && holder->HasLivePipeline(aPipelineId)) {
+      NS_ERROR("Pipeline already in use in AllocPWebRenderBridgeParent");
+      return nullptr;
+    }
   }
-
-  api = api->Clone();
-  auto parent = MakeRefPtr<WebRenderBridgeParent>(
-      this, aPipelineId, root->CompositorScheduler(), std::move(api),
-      std::move(holder), cbp->GetVsyncInterval());
+  auto parent = MakeRefPtr<WebRenderBridgeParent>(this, aPipelineId,
+                                                  cbp->GetVsyncInterval());
+  if (!root->IsInitializing()) {
+    parent->FinishContentInitialization(root);
+  }
 
   CompositorBridgeParent::WithIndirectLayerTreesLock(
       [&](const StaticMonitorAutoLock& aProofOfLock) {
@@ -157,11 +152,17 @@ ContentCompositorBridgeParent::AllocPWebRenderBridgeParent(
             CompositorBridgeParent::EnsureLayerTreeStateUnderLock(layersId,
                                                                   aProofOfLock);
         state.mContentCompositorBridgeParent = this;
-        state.mWrBridge = parent;
+        if (parent->IsInitializing()) {
+          state.mPendingWrBridge = parent;
+        } else {
+          state.mWrBridge = parent;
+        }
       });
 
-  LAYERTREE_LOG("Layer tree {:x} for content {} connected to root {:x}",
-                layersId, GetContentId(), cbp->RootLayerTreeId());
+  LAYERTREE_LOG(
+      "Layer tree {:x} for content {} registered with root {:x}, pending {}",
+      layersId, GetContentId(), cbp->RootLayerTreeId(),
+      parent->IsInitializing());
   return parent.forget();
 }
 

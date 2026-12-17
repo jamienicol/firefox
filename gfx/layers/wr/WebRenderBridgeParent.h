@@ -75,9 +75,6 @@ class WebRenderBridgeParent final : public PWebRenderBridgeParent,
   // Constructor for content WebRenderBridgeParents.
   WebRenderBridgeParent(ContentCompositorBridgeParent* aCompositorBridge,
                         const wr::PipelineId& aPipelineId,
-                        CompositorVsyncScheduler* aScheduler,
-                        RefPtr<wr::WebRenderAPI>&& aApi,
-                        RefPtr<AsyncImagePipelineManager>&& aImageMgr,
                         TimeDuration aVsyncRate);
 
   WebRenderBridgeParent(const wr::PipelineId& aPipelineId, nsCString&& aError);
@@ -89,6 +86,8 @@ class WebRenderBridgeParent final : public PWebRenderBridgeParent,
   // true if successful, or false if initialization failed or the bridge is
   // alreay destroyed. Must only be called from Compositor thread.
   bool EnsureInitialized();
+  bool IsInitializing() const { return !mLateInit && !mDestroyed; }
+  void FinishContentInitialization(WebRenderBridgeParent* aRoot);
 
   // Called for root WebRenderBridgeParents to complete initialization once the
   // WebRenderAPI and AsyncImagePipelineManager have been created.

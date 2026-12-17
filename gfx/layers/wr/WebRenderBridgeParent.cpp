@@ -364,33 +364,47 @@ WebRenderBridgeParent::WebRenderBridgeParent(
 
 WebRenderBridgeParent::WebRenderBridgeParent(
     ContentCompositorBridgeParent* aCompositorBridge,
-    const wr::PipelineId& aPipelineId, CompositorVsyncScheduler* aScheduler,
-    RefPtr<wr::WebRenderAPI>&& aApi,
-    RefPtr<AsyncImagePipelineManager>&& aImageMgr, TimeDuration aVsyncRate)
+    const wr::PipelineId& aPipelineId, TimeDuration aVsyncRate)
     : mCompositorBridge(aCompositorBridge),
       mPipelineId(aPipelineId),
-      mLateInit(Some(LateInit{
-          .mApi = aApi,
-          .mAsyncImageManager = std::move(aImageMgr),
-          .mCompositorScheduler = aScheduler,
-          .mIdNamespace = aApi->GetNamespace(),
-      })),
       mVsyncRate(aVsyncRate),
       mDestroyed(false),
       mIsFirstPaint(true),
       mIsRootWebRenderBridgeParent(false) {
-  MOZ_ASSERT(mLateInit->mAsyncImageManager);
-  LOG("WebRenderBridgeParent::WebRenderBridgeParent() PipelineId %" PRIx64
-      " Id %" PRIx64 " root %d",
-      wr::AsUint64(mPipelineId), wr::AsUint64(mLateInit->mApi->GetId()),
-      IsRootWebRenderBridgeParent());
-
-  SharedSurfacesParent::AddIdNamespace(
-      mLateInit->mIdNamespace,
-      aCompositorBridge->GetCompositorManager()->GetNamespace());
-  RegisterPipeline();
   mRemoteTextureTxnScheduler =
       RemoteTextureTxnScheduler::Create(aCompositorBridge);
+}
+
+void WebRenderBridgeParent::FinishContentInitialization(
+    WebRenderBridgeParent* aRoot) {
+  MOZ_ASSERT(CompositorThreadHolder::IsInCompositorThread());
+  MOZ_ASSERT(!IsRootWebRenderBridgeParent());
+  MOZ_ASSERT(IsInitializing());
+  if (!aRoot || aRoot->mDestroyed) {
+    FinishInitializationError(nsCString("NO_PARENT"));
+    return;
+  }
+  MOZ_ASSERT(aRoot->mLateInit);
+  LOG("WebRenderBridgeParent::FinishContentInitialization() PipelineId "
+      "%" PRIx64,
+      wr::AsUint64(mPipelineId));
+  const auto& root = aRoot->mLateInit.ref();
+  if (root.mAsyncImageManager->HasLivePipeline(mPipelineId)) {
+    FinishInitializationError(nsCString("PIPELINE_IN_USE"));
+    return;
+  }
+  RefPtr<wr::WebRenderAPI> api = root.mApi->Clone();
+  mLateInit.emplace(LateInit{
+      .mApi = api,
+      .mAsyncImageManager = root.mAsyncImageManager,
+      .mCompositorScheduler = root.mCompositorScheduler,
+      .mIdNamespace = api->GetNamespace(),
+  });
+  SharedSurfacesParent::AddIdNamespace(
+      mLateInit->mIdNamespace,
+      mCompositorBridge->GetCompositorManager()->GetNamespace());
+  RegisterPipeline();
+  ResolveInitialization();
 }
 
 WebRenderBridgeParent::WebRenderBridgeParent(const wr::PipelineId& aPipelineId,
@@ -428,7 +442,14 @@ bool WebRenderBridgeParent::EnsureInitialized() {
     return false;
   }
   if (!mLateInit) {
-    mCompositorBridge->EnsureWebRenderBridgeParentInitialized();
+    if (IsRootWebRenderBridgeParent()) {
+      mCompositorBridge->EnsureWebRenderBridgeParentInitialized();
+    } else if (auto* root = GetRootCompositorBridgeParent()) {
+      root->EnsureWebRenderBridgeParentInitialized();
+    }
+    if (!mLateInit) {
+      FinishInitializationError(nsCString("NO_PARENT"));
+    }
   }
   return !mDestroyed;
 }
@@ -467,7 +488,6 @@ void WebRenderBridgeParent::FinishInitialization(
 }
 
 void WebRenderBridgeParent::FinishInitializationError(nsCString&& aError) {
-  MOZ_ASSERT(IsRootWebRenderBridgeParent());
   MOZ_ASSERT(mLateInit.isNothing());
   LOG("WebRenderBridgeParent::FinishInitializationError() PipelineId %" PRIx64,
       wr::AsUint64(mPipelineId));
@@ -481,6 +501,7 @@ void WebRenderBridgeParent::FinishInitializationError(nsCString&& aError) {
   mWidget = nullptr;
   mDestroyed = true;
   mInitError = std::move(aError);
+  mRemoteTextureTxnScheduler = nullptr;
   ResolveInitialization();
 #ifdef MOZ_WIDGET_ANDROID
   if (mScreenPixelsRequest) {
@@ -584,6 +605,10 @@ mozilla::ipc::IPCResult WebRenderBridgeParent::HandleShutdown() {
 }
 
 void WebRenderBridgeParent::Destroy() {
+  if (!IsRootWebRenderBridgeParent() && IsInitializing()) {
+    FinishInitializationError(nsCString("CANCELLED"));
+    return;
+  }
   if (!EnsureInitialized()) {
     return;
   }

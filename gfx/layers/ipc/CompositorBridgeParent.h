@@ -436,6 +436,8 @@ class CompositorBridgeParent final : public CompositorBridgeParentBase {
     RefPtr<APZBridgeParent> mApzBridgeParent;
     RefPtr<CompositorBridgeParent> mParent;
     RefPtr<WebRenderBridgeParent> mWrBridge;
+    // A content bridge awaiting this tree's current root renderer.
+    RefPtr<WebRenderBridgeParent> mPendingWrBridge;
     // The mWebRenderAPI is only populated for LayerTreeState objects
     // corresponding to root LayerIds (one for each top-level window).
     RefPtr<wr::WebRenderAPI> mWebRenderAPI;
@@ -692,6 +694,7 @@ class CompositorBridgeParent final : public CompositorBridgeParentBase {
   // Whether mWrBridge has finished initialization (either successfully or with
   // failure).
   bool mWrBridgeInitialized = false;
+  void FinishPendingContentBridges();
   Monitor mWrApiResultMonitor{"CompositorBridgeParent::mWrApiMonitor"};
   // Holds the result of WebRenderAPI creation. Set from the Renderer thread
   // and read by the Compositor thread.

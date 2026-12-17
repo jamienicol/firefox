@@ -354,6 +354,9 @@ void CompositorBridgeParent::StopAndClearResources() {
         if (lts->mWrBridge) {
           indirectBridgeParents.emplace_back(lts->mWrBridge.forget());
         }
+        if (lts->mPendingWrBridge) {
+          indirectBridgeParents.emplace_back(lts->mPendingWrBridge.forget());
+        }
         lts->mContentCompositorBridgeParent = nullptr;
         lts->mParent = nullptr;
       });
@@ -877,7 +880,8 @@ void CompositorBridgeParent::ScheduleForcedComposition(
         [&](const StaticMonitorAutoLock& aProofOfLock) {
           LayerTreeState* state =
               GetLayerTreeStateUnderLock(layersId, aProofOfLock);
-          return state && state->mWrBridge == aWrBridge;
+          return state && (state->mWrBridge == aWrBridge ||
+                           state->mPendingWrBridge == aWrBridge);
         });
     if (ownsTree) {
       EraseLayerState(layersId);
@@ -915,7 +919,8 @@ mozilla::ipc::IPCResult CompositorBridgeParent::RecvNotifyChildRecreated(
 
     // A reset can detach a registered tree before its first bridge exists.
     auto* state = GetLayerTreeStateUnderLock(aChild, lock);
-    if (state && (state->mParent || state->mWrBridge)) {
+    if (state &&
+        (state->mParent || state->mWrBridge || state->mPendingWrBridge)) {
       LAYERTREE_LOG("Layer tree {:x} cannot be recreated, it already exists",
                     aChild);
       NS_WARNING("Invalid to register the same layer tree twice");
@@ -1023,6 +1028,7 @@ mozilla::ipc::IPCResult CompositorBridgeParent::RecvAdoptChild(
     const LayersId& child, const LayersId& embedderId) {
   RefPtr<APZUpdater> oldApzUpdater;
   bool apzEnablementChanged = false;
+  bool adoptingPendingBridge = false;
   RefPtr<WebRenderBridgeParent> childWrBridge;
 
   // Before adopting the child, save the old compositor's root content
@@ -1074,6 +1080,7 @@ mozilla::ipc::IPCResult CompositorBridgeParent::RecvAdoptChild(
     }
     if (mWrBridge) {
       childWrBridge = childState.mWrBridge;
+      adoptingPendingBridge = !!childState.mPendingWrBridge;
     }
   }
 
@@ -1101,6 +1108,9 @@ mozilla::ipc::IPCResult CompositorBridgeParent::RecvAdoptChild(
     // Update sIndirectLayerTrees[child].mParent after
     // WebRenderBridgeParent::UpdateWebRender().
     oldEmbedder = NotifyChildCreated(child, embedderId, "AdoptChild");
+  }
+  if (adoptingPendingBridge && mWrBridgeInitialized) {
+    FinishPendingContentBridges();
   }
   RefreshEmbedPolicies(embedderId, oldEmbedder);
 
@@ -1235,6 +1245,7 @@ void CompositorBridgeParent::EnsureWebRenderBridgeParentInitialized() {
 
   if (result.isErr()) {
     mWrBridge->FinishInitializationError(result.unwrapErr());
+    FinishPendingContentBridges();
     return;
   }
 
@@ -1277,6 +1288,27 @@ void CompositorBridgeParent::EnsureWebRenderBridgeParentInitialized() {
 
   mCompositorScheduler = mWrBridge->CompositorScheduler();
   MOZ_RELEASE_ASSERT(mCompositorScheduler);
+  FinishPendingContentBridges();
+}
+
+void CompositorBridgeParent::FinishPendingContentBridges() {
+  MOZ_ASSERT(CompositorThreadHolder::IsInCompositorThread());
+  AutoTArray<RefPtr<WebRenderBridgeParent>, 4> pending;
+  {
+    StaticMonitorAutoLock lock(sIndirectLayerTreesLock);
+    ForEachIndirectLayerTree([&](LayerTreeState* aState, LayersId) {
+      if (aState->mPendingWrBridge) {
+        aState->mWrBridge = aState->mPendingWrBridge.forget();
+        pending.AppendElement(aState->mWrBridge);
+      }
+    });
+  }
+  // Registering a pipeline can look up layer tree state again.
+  for (auto& bridge : pending) {
+    if (bridge->IsInitializing()) {
+      bridge->FinishContentInitialization(mWrBridge);
+    }
+  }
 }
 
 void CompositorBridgeParent::NotifyMemoryPressure() {
@@ -1430,7 +1462,8 @@ void EraseLayerState(LayersId aId) {
         auto* state =
             CompositorBridgeParent::GetLayerTreeStateUnderLock(aId, aProof);
         if (state) {
-          wrBridge = state->mWrBridge;
+          wrBridge =
+              state->mWrBridge ? state->mWrBridge : state->mPendingWrBridge;
         }
       });
 
