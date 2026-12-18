@@ -57,6 +57,7 @@
 #include "mozilla/layers/ImageBridgeChild.h"
 #include "mozilla/layers/InputAPZContext.h"
 #include "mozilla/layers/TouchActionHelper.h"
+#include "mozilla/layers/WebRenderBridgeChild.h"
 #include "mozilla/layers/WebRenderLayerManager.h"
 #include "mozilla/webrender/WebRenderTypes.h"
 #include "mozilla/widget/ScreenManager.h"
@@ -1923,9 +1924,24 @@ bool nsIWidget::CreateCompositorSession(int aWidth, int aHeight,
 
     if (mCompositorSession) {
       nsCString error;
-      if (!mCompositorSession->GetCompositorBridgeChild()->StartLayerManager(
+      WebRenderBridgeChild* bridge =
+          mCompositorSession->GetCompositorBridgeChild()->StartLayerManager(
               this, wr::AsPipelineId(mCompositorSession->RootLayerTreeId()),
-              error)) {
+              error);
+      if (bridge) {
+        // Finish creating the layer manager as soon as the bridge connects (or
+        // fails to), so that GetWindowRenderer() is unlikely to block.
+        bridge->OnConnected()->Then(
+            GetMainThreadSerialEventTarget(), __func__,
+            [self = RefPtr{this}, session = mCompositorSession](
+                const WebRenderBridgeChild::ConnectedPromise::
+                    ResolveOrRejectValue&) {
+              if (self->mCompositorSession == session &&
+                  !self->mWindowRenderer) {
+                (void)self->GetWindowRenderer();
+              }
+            });
+      } else {
         retry = true;
         DestroyCompositor();
         // gfxVars::UseDoubleBufferingWithCompositor() is also disabled.
