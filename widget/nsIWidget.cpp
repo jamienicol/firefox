@@ -1105,6 +1105,9 @@ void nsIWidget::UpdateZoomConstraints(
   LayersId layersId = mCompositorSession->RootLayerTreeId();
   mAPZC->UpdateZoomConstraints(
       ScrollableLayerGuid(layersId, aPresShellId, aViewId), aConstraints);
+  // Ensure stale constraints saved before mAPZC was created are not applied
+  // later by FinishCompositor().
+  mInitialZoomConstraints.reset();
 }
 
 bool nsIWidget::AsyncPanZoomEnabled() const { return !!mAPZC; }
@@ -1851,8 +1854,8 @@ nsIWidget::GetCompositorVsyncDispatcher() {
   return dispatcher.forget();
 }
 
-already_AddRefed<WebRenderLayerManager> nsIWidget::CreateCompositorSession(
-    int aWidth, int aHeight, CompositorOptions* aOptionsOut) {
+bool nsIWidget::CreateCompositorSession(int aWidth, int aHeight,
+                                        CompositorOptions* aOptionsOut) {
   MOZ_ASSERT(aOptionsOut);
 
   do {
@@ -1863,7 +1866,7 @@ already_AddRefed<WebRenderLayerManager> nsIWidget::CreateCompositorSession(
     // EnsureGPUReady(). It could update gfxVars and gfxConfigs.
     gfx::GPUProcessManager* gpm = gfx::GPUProcessManager::Get();
     if (NS_WARN_IF(!gpm) || NS_WARN_IF(NS_FAILED(gpm->EnsureGPUReady()))) {
-      return nullptr;
+      return false;
     }
 
     // If widget type does not supports acceleration, we may be allowed to use
@@ -1918,12 +1921,11 @@ already_AddRefed<WebRenderLayerManager> nsIWidget::CreateCompositorSession(
         this, GetDefaultScale(), options, UseExternalCompositingSurface(),
         gfx::IntSize(aWidth, aHeight), innerWindowId, &retry);
 
-    RefPtr<WebRenderLayerManager> lm;
     if (mCompositorSession) {
       nsCString error;
-      lm = mCompositorSession->GetCompositorBridgeChild()->CreateLayerManager(
-          this, wr::AsPipelineId(mCompositorSession->RootLayerTreeId()), error);
-      if (!lm) {
+      if (!mCompositorSession->GetCompositorBridgeChild()->StartLayerManager(
+              this, wr::AsPipelineId(mCompositorSession->RootLayerTreeId()),
+              error)) {
         retry = true;
         DestroyCompositor();
         // gfxVars::UseDoubleBufferingWithCompositor() is also disabled.
@@ -1935,12 +1937,21 @@ already_AddRefed<WebRenderLayerManager> nsIWidget::CreateCompositorSession(
     // compositor can change our state (e.g. disable WebRender).
     if (mCompositorSession || !retry) {
       *aOptionsOut = options;
-      return lm.forget();
+      return !!mCompositorSession;
     }
   } while (true);
 }
 
 void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
+  StartCompositor(aWidth, aHeight);
+  FinishCompositor(aWidth, aHeight);
+}
+
+void nsIWidget::StartCompositor(int aWidth, int aHeight) {
+  if (mCompositorSession) {
+    return;
+  }
+
   // This makes sure that gfxPlatforms gets initialized if it hasn't by now.
   gfxPlatform::GetPlatform();
 
@@ -1970,13 +1981,10 @@ void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
   ConfigureAPZControllerThread();
 
   CompositorOptions options;
-  RefPtr<WebRenderLayerManager> lm =
-      CreateCompositorSession(aWidth, aHeight, &options);
-  if (!lm) {
+  if (!CreateCompositorSession(aWidth, aHeight, &options)) {
     return;
   }
 
-  MOZ_ASSERT(mCompositorSession);
   mCompositorBridgeChild = mCompositorSession->GetCompositorBridgeChild();
   SetCompositorWidgetDelegate(
       mCompositorSession->GetCompositorWidgetDelegate());
@@ -1987,12 +1995,32 @@ void nsIWidget::CreateCompositor(int aWidth, int aHeight) {
   } else {
     mAPZC = nullptr;
   }
+}
+
+void nsIWidget::FinishCompositor(int aWidth, int aHeight) {
+  RefPtr<WebRenderLayerManager> lm;
+  while (mCompositorSession && !mWindowRenderer) {
+    nsCString error;
+    lm = mCompositorBridgeChild->CreateLayerManager(this, error);
+    if (lm) {
+      break;
+    }
+    // We need to retry because failing to create the layer manager changes our
+    // state (e.g. disables WebRender).
+    DestroyCompositor();
+    // gfxVars::UseDoubleBufferingWithCompositor() is also disabled.
+    gfx::GPUProcessManager::Get()->DisableWebRender(
+        wr::WebRenderError::INITIALIZE, error);
+    StartCompositor(aWidth, aHeight);
+  }
+  if (!lm) {
+    return;
+  }
 
   if (mInitialZoomConstraints) {
     UpdateZoomConstraints(mInitialZoomConstraints->mPresShellID,
                           mInitialZoomConstraints->mViewID,
                           Some(mInitialZoomConstraints->mConstraints));
-    mInitialZoomConstraints.reset();
   }
 
   TextureFactoryIdentifier textureFactoryIdentifier =

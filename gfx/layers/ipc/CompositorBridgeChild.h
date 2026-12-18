@@ -42,6 +42,7 @@ class CanvasChild;
 class CompositorBridgeParent;
 class CompositorManagerChild;
 class CompositorOptions;
+class WebRenderBridgeChild;
 class WebRenderLayerManager;
 class TextureClient;
 struct FrameMetrics;
@@ -65,10 +66,17 @@ class CompositorBridgeChild final : public PCompositorBridgeChild,
 
   void InitForWidget(uint64_t aProcessToken, uint32_t aNamespace);
 
-  // Creates a layer manager for this compositor bridge. Must only be called
-  // once, and only on widget compositor bridges.
+  // Begins creating a layer manager for this compositor bridge, by
+  // constructing a WebRenderBridgeChild which connects asynchronously. Returns
+  // the bridge, or null and sets aError on failure. Must only be called once,
+  // and only on widget compositor bridges.
+  WebRenderBridgeChild* StartLayerManager(nsIWidget* aWidget,
+                                          wr::PipelineId aPipelineId,
+                                          nsCString& aError);
+
+  // Waits for the bridge from StartLayerManager() to connect, then creates the
+  // layer manager. Returns null and sets aError on failure.
   RefPtr<WebRenderLayerManager> CreateLayerManager(nsIWidget* aWidget,
-                                                   wr::PipelineId aPipelineId,
                                                    nsCString& aError);
 
   void Destroy();
@@ -195,6 +203,9 @@ class CompositorBridgeChild final : public PCompositorBridgeChild,
 
   RefPtr<CompositorManagerChild> mCompositorManager;
 
+  // The bridge for mLayerManager, between StartLayerManager() and
+  // CreateLayerManager().
+  RefPtr<WebRenderBridgeChild> mPendingWrBridge;
   RefPtr<WebRenderLayerManager> mLayerManager;
 
   uint32_t mIdNamespace;

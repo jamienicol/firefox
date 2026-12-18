@@ -1678,8 +1678,8 @@ class nsIWidget : public nsSupportsWeakReference {
     NUMERIC_KEY_PAD = 0x01000000,  // when the key is coming from the keypad
 
     ALL_BITS = CAPS_LOCK | NUM_LOCK | SHIFT_L | SHIFT_R | CTRL_L | CTRL_R |
-               ALT_L | ALT_R | COMMAND_L | COMMAND_R | HELP | ALTGRAPH |
-               FUNCTION | NUMERIC_KEY_PAD
+        ALT_L | ALT_R | COMMAND_L | COMMAND_R | HELP | ALTGRAPH | FUNCTION |
+        NUMERIC_KEY_PAD
   };
 
   /**
@@ -1964,6 +1964,12 @@ class nsIWidget : public nsSupportsWeakReference {
   virtual void CreateCompositorVsyncDispatcher();
   virtual void CreateCompositor();
   virtual void CreateCompositor(int aWidth, int aHeight);
+  // Creates the compositor session and begins asynchronous creation of the
+  // layer manager. Does nothing if there is already a compositor session.
+  void StartCompositor(int aWidth, int aHeight);
+  // Waits for the layer manager creation begun by StartCompositor() to
+  // complete, retrying with a new compositor session on failure.
+  void FinishCompositor(int aWidth, int aHeight);
   virtual void SetCompositorWidgetDelegate(CompositorWidgetDelegate*) {}
 
   already_AddRefed<WindowRenderer> CreateFallbackRenderer();
@@ -2585,9 +2591,8 @@ class nsIWidget : public nsSupportsWeakReference {
 #endif
 
  private:
-  already_AddRefed<mozilla::layers::WebRenderLayerManager>
-  CreateCompositorSession(int aWidth, int aHeight,
-                          mozilla::layers::CompositorOptions* aOptionsOut);
+  bool CreateCompositorSession(int aWidth, int aHeight,
+                               mozilla::layers::CompositorOptions* aOptionsOut);
 };
 
 MOZ_MAKE_ENUM_CLASS_BITWISE_OPERATORS(nsIWidget::NativeModifiers)

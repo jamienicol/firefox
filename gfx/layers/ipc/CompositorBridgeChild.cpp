@@ -131,6 +131,11 @@ void CompositorBridgeChild::Destroy() {
   // happens.
   RefPtr<CompositorBridgeChild> selfRef = this;
 
+  if (mPendingWrBridge) {
+    mPendingWrBridge->Destroy(/* aIsSync */ false);
+    mPendingWrBridge = nullptr;
+  }
+
   if (mLayerManager) {
     mLayerManager->Destroy();
     mLayerManager = nullptr;
@@ -238,21 +243,26 @@ void CompositorBridgeChild::InitForWidget(uint64_t aProcessToken,
   mIdNamespace = aNamespace;
 }
 
-RefPtr<WebRenderLayerManager> CompositorBridgeChild::CreateLayerManager(
+WebRenderBridgeChild* CompositorBridgeChild::StartLayerManager(
     nsIWidget* aWidget, wr::PipelineId aPipelineId, nsCString& aError) {
   MOZ_RELEASE_ASSERT(NS_IsMainThread());
   MOZ_RELEASE_ASSERT(XRE_IsParentProcess(),
                      "Must only be called for widget CompositorBridgeChild");
-  MOZ_RELEASE_ASSERT(!mLayerManager, "Must only be called once");
+  MOZ_RELEASE_ASSERT(!mPendingWrBridge && !mLayerManager,
+                     "Must only be called once");
 
-  RefPtr<WebRenderBridgeChild> bridge =
+  mPendingWrBridge =
       WebRenderBridgeChild::Create(this, aWidget, aPipelineId, aError);
-  if (!bridge) {
-    return nullptr;
-  }
+  return mPendingWrBridge;
+}
+
+RefPtr<WebRenderLayerManager> CompositorBridgeChild::CreateLayerManager(
+    nsIWidget* aWidget, nsCString& aError) {
+  MOZ_RELEASE_ASSERT(NS_IsMainThread());
+  MOZ_RELEASE_ASSERT(mPendingWrBridge, "Must call StartLayerManager first");
 
   mLayerManager =
-      WebRenderLayerManager::Create(aWidget, bridge.forget(), aError);
+      WebRenderLayerManager::Create(aWidget, mPendingWrBridge.forget(), aError);
   return mLayerManager;
 }
 
