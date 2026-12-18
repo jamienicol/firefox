@@ -1105,7 +1105,6 @@ mozilla::ipc::IPCResult BrowserChild::RecvShow(
 }
 
 mozilla::ipc::IPCResult BrowserChild::RecvInitRendering(
-    const TextureFactoryIdentifier& aTextureFactoryIdentifier,
     const layers::LayersId& aLayersId,
     const CompositorOptions& aCompositorOptions, const bool& aLayersConnected) {
   if (mDestroyed) [[unlikely]] {
@@ -1113,7 +1112,7 @@ mozilla::ipc::IPCResult BrowserChild::RecvInitRendering(
   }
   mLayersConnected = Some(aLayersConnected);
   mLayersConnectRequested = Some(aLayersConnected);
-  InitRenderingState(aTextureFactoryIdentifier, aLayersId, aCompositorOptions);
+  InitRenderingState(aLayersId, aCompositorOptions);
   return IPC_OK();
 }
 
@@ -3201,13 +3200,11 @@ bool BrowserChild::InitBrowserChildMessageManager() {
 }
 
 void BrowserChild::InitRenderingState(
-    const TextureFactoryIdentifier& aTextureFactoryIdentifier,
     const layers::LayersId& aLayersId,
     const CompositorOptions& aCompositorOptions) {
   mPuppetWidget->InitIMEState();
 
   MOZ_ASSERT(aLayersId.IsValid());
-  mTextureFactoryIdentifier = aTextureFactoryIdentifier;
 
   // Pushing layers transactions directly to a separate
   // compositor context.
@@ -3237,15 +3234,16 @@ void BrowserChild::InitRenderingState(
              mPuppetWidget->GetWindowRenderer()->GetBackendType() ==
                  layers::LayersBackend::LAYERS_NONE);
   bool success = false;
+  layers::TextureFactoryIdentifier textureFactoryIdentifier;
   if (mLayersConnected == Some(true)) {
-    success = CreateRemoteLayerManager();
+    success = CreateRemoteLayerManager(textureFactoryIdentifier);
   }
 
   if (success) {
     MOZ_ASSERT(mLayersConnected == Some(true));
     // Succeeded to create "remote" layer manager
-    ImageBridgeChild::IdentifyCompositorTextureHost(mTextureFactoryIdentifier);
-    gfx::VRManagerChild::IdentifyTextureHost(mTextureFactoryIdentifier);
+    ImageBridgeChild::IdentifyCompositorTextureHost(textureFactoryIdentifier);
+    gfx::VRManagerChild::IdentifyTextureHost(textureFactoryIdentifier);
     InitAPZState();
   } else {
     mLayersConnected = Some(false);
@@ -3261,11 +3259,12 @@ void BrowserChild::InitRenderingState(
   }
 }
 
-bool BrowserChild::CreateRemoteLayerManager() {
+bool BrowserChild::CreateRemoteLayerManager(
+    TextureFactoryIdentifier& aTextureFactoryIdentifier) {
   return mPuppetWidget->CreateRemoteLayerManager(
       [&](WebRenderLayerManager* aLayerManager) -> bool {
         nsCString error;
-        return aLayerManager->Initialize(&mTextureFactoryIdentifier, error);
+        return aLayerManager->Initialize(&aTextureFactoryIdentifier, error);
       });
 }
 
@@ -3576,10 +3575,11 @@ void BrowserChild::ReinitRendering() {
   // compositor bridge.
   Maybe<CompositorOptions> options;
   SendEnsureLayersConnected(&options);
+  TextureFactoryIdentifier textureFactoryIdentifier;
   if (options) {
     mCompositorOptions = options;
     if (CompositorBridgeChild::Get()) {
-      success = CreateRemoteLayerManager();
+      success = CreateRemoteLayerManager(textureFactoryIdentifier);
     }
   }
 
@@ -3591,8 +3591,8 @@ void BrowserChild::ReinitRendering() {
   }
 
   mLayersConnected = Some(true);
-  ImageBridgeChild::IdentifyCompositorTextureHost(mTextureFactoryIdentifier);
-  gfx::VRManagerChild::IdentifyTextureHost(mTextureFactoryIdentifier);
+  ImageBridgeChild::IdentifyCompositorTextureHost(textureFactoryIdentifier);
+  gfx::VRManagerChild::IdentifyTextureHost(textureFactoryIdentifier);
 
   InitAPZState();
   if (nsCOMPtr<Document> doc = GetTopLevelDocument()) {
