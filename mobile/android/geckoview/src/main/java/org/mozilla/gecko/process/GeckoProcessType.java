@@ -5,6 +5,7 @@
 package org.mozilla.gecko.process;
 
 import android.os.Build;
+import org.mozilla.gecko.GeckoThread;
 import org.mozilla.gecko.annotation.WrapForJNI;
 
 @WrapForJNI
@@ -47,9 +48,15 @@ public enum GeckoProcessType {
    * <p>Note: App Zygote isolated process enabled will take precedence over plain isolated process
    * enabled. Must be SDK 29 or up.
    *
+   * <p>Must only be called in the parent process, as the runtime settings are not known in child
+   * processes.
+   *
    * @return The corresponding process type.
    */
   /* package */ static GeckoProcessType determineContentProcessType() {
+    if (GeckoThread.isChildProcess()) {
+      throw new IllegalStateException("Content process type is only known in the parent process");
+    }
     final GeckoProcessManager pm = GeckoProcessManager.getInstance();
     if (pm.isAppZygoteEnabled() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       return GeckoProcessType.CONTENT_ISOLATED_WITH_ZYGOTE;

@@ -268,7 +268,7 @@ public class GeckoThread extends Thread {
   }
 
   @WrapForJNI
-  private static boolean isChildProcess() {
+  public static boolean isChildProcess() {
     final InitInfo info = INSTANCE.mInitInfo;
     return info != null && ((info.flags & FLAG_CHILD) != 0);
   }
