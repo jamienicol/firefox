@@ -185,6 +185,7 @@ class nsWindow final : public nsIWidget {
   void PostHandleKeyEvent(mozilla::WidgetKeyboardEvent* aEvent) override;
 
   WindowRenderer* GetWindowRenderer() override;
+  CompositorBridgeChild* EnsureCompositorSession() override;
 
   void NotifyCompositorSessionLost(
       mozilla::layers::CompositorSession* aSession) override;

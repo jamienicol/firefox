@@ -2097,6 +2097,15 @@ CompositorBridgeChild* nsIWidget::GetRemoteRenderer() {
   return mCompositorBridgeChild;
 }
 
+CompositorBridgeChild* nsIWidget::EnsureCompositorSession() {
+  if (!mWindowRenderer && mShutdownObserver &&
+      ShouldUseOffMainThreadCompositing()) {
+    LayoutDeviceIntRect rect = GetBounds();
+    StartCompositor(rect.Width(), rect.Height());
+  }
+  return GetRemoteRenderer();
+}
+
 void nsIWidget::ClearCachedWebrenderResources() {
   if (!mWindowRenderer || !mWindowRenderer->AsWebRender()) {
     return;

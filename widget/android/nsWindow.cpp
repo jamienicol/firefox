@@ -3243,6 +3243,17 @@ mozilla::WindowRenderer* nsWindow::GetWindowRenderer() {
   return mWindowRenderer;
 }
 
+mozilla::layers::CompositorBridgeChild* nsWindow::EnsureCompositorSession() {
+  if (!mWindowRenderer) {
+    nsWindow* topLevelWindow = FindTopLevel();
+    if (!topLevelWindow ||
+        topLevelWindow->mWindowType == WindowType::Invisible) {
+      return nullptr;
+    }
+  }
+  return nsIWidget::EnsureCompositorSession();
+}
+
 void nsWindow::CreateLayerManager() {
   if (mWindowRenderer) {
     return;

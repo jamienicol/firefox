@@ -21,6 +21,7 @@ class BrowserParent;
 }  // namespace dom
 
 namespace layers {
+class CompositorBridgeChild;
 struct TextureFactoryIdentifier;
 }  // namespace layers
 
@@ -65,7 +66,9 @@ class RemoteLayerTreeOwner final {
   CompositorOptions mCompositorOptions;
 
   dom::BrowserParent* mBrowserParent;
-  RefPtr<WindowRenderer> mWindowRenderer;
+  // The embedding widget's compositor bridge, as of the last
+  // AttachWindowRenderer().
+  RefPtr<layers::CompositorBridgeChild> mCompositorBridge;
 
   bool mInitialized;
   // A flag that indicates whether or not the compositor knows about the

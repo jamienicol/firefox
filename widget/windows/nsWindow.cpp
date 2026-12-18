@@ -3914,6 +3914,14 @@ bool nsWindow::HasPendingInputEvent() {
  *
  **************************************************************/
 
+mozilla::layers::CompositorBridgeChild* nsWindow::EnsureCompositorSession() {
+  if (!mWindowRenderer && !mCompositorSession &&
+      ShouldUseOffMainThreadCompositing()) {
+    gfxWindowsPlatform::GetPlatform()->UpdateRenderMode();
+  }
+  return nsIWidget::EnsureCompositorSession();
+}
+
 WindowRenderer* nsWindow::GetWindowRenderer() {
   if (mWindowRenderer) {
     return mWindowRenderer;

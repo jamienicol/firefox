@@ -2344,6 +2344,13 @@ class nsIWidget : public nsSupportsWeakReference {
   virtual CompositorBridgeChild* GetRemoteRenderer();
 
   /**
+   * Creates the compositor session if needed and returns its
+   * CompositorBridgeChild, or null if this widget will not use one. Unlike
+   * GetWindowRenderer(), this does not wait for WebRender to initialize.
+   */
+  virtual CompositorBridgeChild* EnsureCompositorSession();
+
+  /**
    * If there is a remote renderer, pause or resume it.
    */
   virtual void PauseOrResumeCompositor(bool aPause);

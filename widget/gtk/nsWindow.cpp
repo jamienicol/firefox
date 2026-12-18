@@ -6517,6 +6517,14 @@ nsIWidget::WindowRenderer* nsWindow::GetWindowRenderer() {
   return nsIWidget::GetWindowRenderer();
 }
 
+mozilla::layers::CompositorBridgeChild* nsWindow::EnsureCompositorSession() {
+  if (mIsDestroyed) {
+    // See GetWindowRenderer().
+    return GetRemoteRenderer();
+  }
+  return nsIWidget::EnsureCompositorSession();
+}
+
 void nsWindow::DidGetNonBlankPaint() {
   if (mGotNonBlankPaint) {
     return;

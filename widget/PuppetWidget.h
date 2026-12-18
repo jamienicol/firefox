@@ -163,6 +163,8 @@ class PuppetWidget final : public nsIWidget,
   }
 
   WindowRenderer* GetWindowRenderer() override;
+  // PuppetWidgets never own a compositor session.
+  CompositorBridgeChild* EnsureCompositorSession() override { return nullptr; }
 
   // This is used for creating remote layer managers and for re-creating
   // them after a compositor reset. Returns the new layer manager, or null on

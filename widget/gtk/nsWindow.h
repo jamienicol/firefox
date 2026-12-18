@@ -824,6 +824,7 @@ class nsWindow : public nsIWidget {
 
   // nsIWidget
   WindowRenderer* GetWindowRenderer() override;
+  CompositorBridgeChild* EnsureCompositorSession() override;
   void DidGetNonBlankPaint() override;
 
   void CreateCompositor(int aWidth, int aHeight) override;
