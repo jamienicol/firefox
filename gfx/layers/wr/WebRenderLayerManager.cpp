@@ -38,12 +38,11 @@ using namespace gfx;
 
 namespace layers {
 
-bool WebRenderLayerManager::sHasInitialized = false;
-
 WebRenderLayerManager::WebRenderLayerManager(
     nsIWidget* aWidget, already_AddRefed<WebRenderBridgeChild> aWrChild)
     : mWidget(aWidget),
       mWrChild(aWrChild),
+      mHasFlushedThisChild(false),
       mLatestTransactionId{0},
       mNeedsComposite(false),
       mIsFirstPaint(false),
@@ -55,70 +54,32 @@ WebRenderLayerManager::WebRenderLayerManager(
   MOZ_COUNT_CTOR(WebRenderLayerManager);
   MOZ_RELEASE_ASSERT(mWidget);
   MOZ_RELEASE_ASSERT(mWrChild);
+  MOZ_ASSERT(mWrChild->EnsureConnected().isOk());
   mStateManager.mLayerManager = this;
+
+  mWrChild->SetWebRenderLayerManager(this);
+  mDLBuilder = std::make_unique<wr::DisplayListBuilder>(
+      mWrChild->GetPipeline(), mWrChild->GetWebRenderBackend());
 }
 
 KnowsCompositor* WebRenderLayerManager::AsKnowsCompositor() { return mWrChild; }
 
 /* static */
 RefPtr<WebRenderLayerManager> WebRenderLayerManager::Create(
-    nsIWidget* aWidget, PCompositorBridgeChild* aCBChild,
-    wr::PipelineId aPipelineId, nsCString& aError) {
+    nsIWidget* aWidget, already_AddRefed<WebRenderBridgeChild> aWrChild,
+    nsCString& aError) {
+  RefPtr<WebRenderBridgeChild> wrChild = aWrChild;
   MOZ_RELEASE_ASSERT(aWidget);
-  MOZ_RELEASE_ASSERT(aCBChild);
+  MOZ_RELEASE_ASSERT(wrChild);
 
-  WindowKind windowKind;
-  if (aWidget->GetWindowType() != widget::WindowType::Popup) {
-    windowKind = WindowKind::MAIN;
-  } else {
-    windowKind = WindowKind::SECONDARY;
-  }
-
-  LayoutDeviceIntSize size = aWidget->GetClientSize();
-  // Check widget size
-  if (!wr::WindowSizeSanityCheck(size.width, size.height)) {
-    gfxCriticalNoteOnce << "Widget size is not valid " << size
-                        << " isParent: " << XRE_IsParentProcess();
-  }
-
-  auto bridge = MakeRefPtr<WebRenderBridgeChild>(aPipelineId);
-  if (!aCBChild->SendPWebRenderBridgeConstructor(bridge, aPipelineId, size,
-                                                 windowKind)) {
-    // This should only fail if we attempt to access a layer we don't have
-    // permission for, or more likely, the GPU process crashed again during
-    // reinitialization. We can expect to be notified again to reinitialize
-    // (which may or may not be using WebRender).
-    gfxCriticalNote << "Failed to send WebRenderBridgeChild.";
-    aError.Assign(sHasInitialized
-                      ? "FEATURE_FAILURE_WEBRENDER_INITIALIZE_IPDL_POST"_ns
-                      : "FEATURE_FAILURE_WEBRENDER_INITIALIZE_IPDL_FIRST"_ns);
+  const auto& result = wrChild->EnsureConnected();
+  if (result.isErr()) {
+    aError = result.inspectErr();
+    wrChild->Destroy(/* aIsSync */ false);
     return nullptr;
   }
 
-  return new WebRenderLayerManager(aWidget, bridge.forget());
-}
-
-bool WebRenderLayerManager::Initialize(
-    TextureFactoryIdentifier* aTextureFactoryIdentifier, nsCString& aError) {
-  MOZ_ASSERT(aTextureFactoryIdentifier);
-
-  mHasFlushedThisChild = false;
-
-  const auto& result = mWrChild->EnsureConnected();
-  if (result.isErr()) {
-    aError = result.inspectErr();
-    aError.Append(sHasInitialized ? "_POST"_ns : "_FIRST"_ns);
-    return false;
-  }
-
-  WrBridge()->SetWebRenderLayerManager(this);
-  *aTextureFactoryIdentifier = WrBridge()->GetTextureFactoryIdentifier();
-
-  mDLBuilder = std::make_unique<wr::DisplayListBuilder>(
-      WrBridge()->GetPipeline(), WrBridge()->GetWebRenderBackend());
-
-  sHasInitialized = true;
-  return true;
+  return new WebRenderLayerManager(aWidget, wrChild.forget());
 }
 
 void WebRenderLayerManager::Destroy() { DoDestroy(/* aIsSync */ false); }

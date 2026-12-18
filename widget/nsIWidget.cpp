@@ -1921,13 +1921,9 @@ already_AddRefed<WebRenderLayerManager> nsIWidget::CreateCompositorSession(
     RefPtr<WebRenderLayerManager> lm;
     if (mCompositorSession) {
       nsCString error;
-      TextureFactoryIdentifier textureFactoryIdentifier;
       lm = mCompositorSession->GetCompositorBridgeChild()->CreateLayerManager(
           this, wr::AsPipelineId(mCompositorSession->RootLayerTreeId()), error);
-      if (lm) {
-        lm->Initialize(&textureFactoryIdentifier, error);
-      }
-      if (textureFactoryIdentifier.mParentBackend != LayersBackend::LAYERS_WR) {
+      if (!lm) {
         retry = true;
         DestroyCompositor();
         // gfxVars::UseDoubleBufferingWithCompositor() is also disabled.

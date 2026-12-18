@@ -245,8 +245,14 @@ RefPtr<WebRenderLayerManager> CompositorBridgeChild::CreateLayerManager(
                      "Must only be called for widget CompositorBridgeChild");
   MOZ_RELEASE_ASSERT(!mLayerManager, "Must only be called once");
 
+  RefPtr<WebRenderBridgeChild> bridge =
+      WebRenderBridgeChild::Create(this, aWidget, aPipelineId, aError);
+  if (!bridge) {
+    return nullptr;
+  }
+
   mLayerManager =
-      WebRenderLayerManager::Create(aWidget, this, aPipelineId, aError);
+      WebRenderLayerManager::Create(aWidget, bridge.forget(), aError);
   return mLayerManager;
 }
 

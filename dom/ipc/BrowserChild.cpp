@@ -3261,11 +3261,12 @@ void BrowserChild::InitRenderingState(
 
 bool BrowserChild::CreateRemoteLayerManager(
     TextureFactoryIdentifier& aTextureFactoryIdentifier) {
-  return mPuppetWidget->CreateRemoteLayerManager(
-      [&](WebRenderLayerManager* aLayerManager) -> bool {
-        nsCString error;
-        return aLayerManager->Initialize(&aTextureFactoryIdentifier, error);
-      });
+  WebRenderLayerManager* lm = mPuppetWidget->CreateRemoteLayerManager();
+  if (!lm) {
+    return false;
+  }
+  aTextureFactoryIdentifier = lm->GetTextureFactoryIdentifier();
+  return true;
 }
 
 void BrowserChild::InitAPZState() {

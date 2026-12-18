@@ -5,6 +5,7 @@
 #include "mozilla/layers/WebRenderBridgeChild.h"
 
 #include "mozilla/StaticPrefs_gfx.h"
+#include "mozilla/gfx/Logging.h"
 #include "mozilla/layers/CompositableClient.h"
 #include "mozilla/layers/CompositorBridgeChild.h"
 #include "mozilla/layers/CompositorManagerChild.h"
@@ -14,11 +15,54 @@
 #include "mozilla/layers/StackingContextHelper.h"
 #include "mozilla/layers/WebRenderLayerManager.h"
 #include "mozilla/webrender/WebRenderAPI.h"
+#include "nsIWidget.h"
 
 namespace mozilla {
 namespace layers {
 
 using namespace mozilla::gfx;
+
+// When we fail to initialize WebRender, it is useful to know if it has ever
+// succeeded, or if this is the first attempt.
+static bool sHasConnected = false;
+
+/* static */
+RefPtr<WebRenderBridgeChild> WebRenderBridgeChild::Create(
+    PCompositorBridgeChild* aCBChild, nsIWidget* aWidget,
+    const wr::PipelineId& aPipelineId, nsCString& aError) {
+  MOZ_RELEASE_ASSERT(aCBChild);
+  MOZ_RELEASE_ASSERT(aWidget);
+
+  WindowKind windowKind;
+  if (aWidget->GetWindowType() != widget::WindowType::Popup) {
+    windowKind = WindowKind::MAIN;
+  } else {
+    windowKind = WindowKind::SECONDARY;
+  }
+
+  LayoutDeviceIntSize size = aWidget->GetClientSize();
+  // Check widget size
+  if (!wr::WindowSizeSanityCheck(size.width, size.height)) {
+    gfxCriticalNoteOnce << "Widget size is not valid " << size
+                        << " isParent: " << XRE_IsParentProcess();
+  }
+
+  auto bridge = MakeRefPtr<WebRenderBridgeChild>(aPipelineId);
+  if (!aCBChild->SendPWebRenderBridgeConstructor(bridge, aPipelineId, size,
+                                                 windowKind)) {
+    // This should only fail if we attempt to access a layer we don't have
+    // permission for, or more likely, the GPU process crashed again during
+    // reinitialization. We can expect to be notified again to reinitialize
+    // (which may or may not be using WebRender).
+    gfxCriticalNote << "Failed to send WebRenderBridgeChild.";
+    aError.Assign(sHasConnected
+                      ? "FEATURE_FAILURE_WEBRENDER_INITIALIZE_IPDL_POST"_ns
+                      : "FEATURE_FAILURE_WEBRENDER_INITIALIZE_IPDL_FIRST"_ns);
+    return nullptr;
+  }
+
+  return bridge;
+}
 
 WebRenderBridgeChild::WebRenderBridgeChild(const wr::PipelineId& aPipelineId)
     : mIsInTransaction(false),
@@ -60,7 +104,9 @@ void WebRenderBridgeChild::DoDestroy() {
     mResourceShm = RefCountedShmem();
   }
 
-  mConnectionStatus = Some(Err("FEATURE_FAILURE_WEBRENDER_DESTROYED"_ns));
+  mConnectionStatus =
+      Some(Err(sHasConnected ? "FEATURE_FAILURE_WEBRENDER_DESTROYED_POST"_ns
+                             : "FEATURE_FAILURE_WEBRENDER_DESTROYED_FIRST"_ns));
   mConnectionPromise.RejectIfExists(mConnectionStatus->inspectErr(), __func__);
 
   // mDestroyed is used to prevent calling Send__delete__() twice.
@@ -503,6 +549,7 @@ mozilla::ipc::IPCResult WebRenderBridgeChild::RecvConnected(
   IdentifyTextureHost(aTextureFactoryIdentifier);
   mIdNamespace = aIdNamespace;
 
+  sHasConnected = true;
   mConnectionStatus.emplace(Ok{});
   mConnectionPromise.ResolveIfExists(Ok{}, __func__);
 
@@ -517,8 +564,10 @@ mozilla::ipc::IPCResult WebRenderBridgeChild::RecvConnectionFailed(
   }
   gfxCriticalNote << "Failed to connect WebRenderBridgeChild. isParent="
                   << XRE_IsParentProcess();
-  mConnectionStatus.emplace(Err(error));
-  mConnectionPromise.RejectIfExists(error, __func__);
+  nsCString suffixedError(error);
+  suffixedError.Append(sHasConnected ? "_POST"_ns : "_FIRST"_ns);
+  mConnectionStatus.emplace(Err(std::move(suffixedError)));
+  mConnectionPromise.RejectIfExists(mConnectionStatus->inspectErr(), __func__);
 
   return IPC_OK();
 }

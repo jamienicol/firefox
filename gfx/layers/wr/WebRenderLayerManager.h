@@ -46,7 +46,6 @@ class APZTestData;
 class CompositorBridgeChild;
 class KnowsCompositor;
 class Layer;
-class PCompositorBridgeChild;
 class WebRenderBridgeChild;
 class WebRenderParentCommand;
 class TransactionIdAllocator;
@@ -58,13 +57,12 @@ class WebRenderLayerManager final : public WindowRenderer {
   NS_INLINE_DECL_REFCOUNTING(WebRenderLayerManager, final)
 
  public:
-  static RefPtr<WebRenderLayerManager> Create(nsIWidget* aWidget,
-                                              PCompositorBridgeChild* aCBChild,
-                                              wr::PipelineId aPipelineId,
-                                              nsCString& aError);
-
-  bool Initialize(TextureFactoryIdentifier* aTextureFactoryIdentifier,
-                  nsCString& aError);
+  // Waits for aWrChild to connect, then creates a layer manager using it.
+  // Takes responsibility for destroying aWrChild, including on failure, in
+  // which case it returns null and sets aError.
+  static RefPtr<WebRenderLayerManager> Create(
+      nsIWidget* aWidget, already_AddRefed<WebRenderBridgeChild> aWrChild,
+      nsCString& aError);
 
   void Destroy() override;
   bool IsDestroyed() { return mDestroyed; }
@@ -274,10 +272,6 @@ class WebRenderLayerManager final : public WindowRenderer {
   ScrollUpdatesMap mPendingScrollUpdates;
 
   LayoutDeviceIntSize mFlushWidgetSize;
-
-  // When we fail to initialize WebRender, it is useful to know if it has ever
-  // succeeded, or if this is the first attempt.
-  static bool sHasInitialized;
 };
 
 }  // namespace layers

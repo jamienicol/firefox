@@ -9,6 +9,8 @@
 #include "mozilla/layers/PWebRenderBridgeChild.h"
 #include "nsHashKeys.h"
 
+class nsIWidget;
+
 namespace mozilla {
 
 namespace widget {
@@ -36,6 +38,14 @@ class WebRenderBridgeChild final : public PWebRenderBridgeChild,
   friend class PWebRenderBridgeChild;
 
  public:
+  // Constructs a WebRenderBridgeChild for aWidget, managed by aCBChild.
+  // Returns null and sets aError on failure. On success the bridge will
+  // connect asynchronously, see OnConnected() and EnsureConnected().
+  static RefPtr<WebRenderBridgeChild> Create(PCompositorBridgeChild* aCBChild,
+                                             nsIWidget* aWidget,
+                                             const wr::PipelineId& aPipelineId,
+                                             nsCString& aError);
+
   explicit WebRenderBridgeChild(const wr::PipelineId& aPipelineId);
 
   void AddWebRenderParentCommand(const WebRenderParentCommand& aCmd);

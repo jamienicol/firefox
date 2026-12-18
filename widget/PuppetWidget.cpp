@@ -16,6 +16,7 @@
 #include "mozilla/TextEvents.h"
 #include "mozilla/dom/BrowserChild.h"
 #include "mozilla/layers/CompositorBridgeChild.h"
+#include "mozilla/layers/WebRenderBridgeChild.h"
 #include "mozilla/layers/WebRenderLayerManager.h"
 #include "nsContentUtils.h"
 #include "nsRefreshDriver.h"
@@ -528,19 +529,24 @@ WindowRenderer* PuppetWidget::GetWindowRenderer() {
   return mWindowRenderer;
 }
 
-bool PuppetWidget::CreateRemoteLayerManager(
-    const std::function<bool(WebRenderLayerManager*)>& aInitializeFunc) {
+WebRenderLayerManager* PuppetWidget::CreateRemoteLayerManager() {
   MOZ_ASSERT(mBrowserChild);
   auto* const cbc = CompositorBridgeChild::Get();
   if (!cbc) {
-    return false;
+    return nullptr;
   }
 
   nsCString error;
-  RefPtr<WebRenderLayerManager> lm = WebRenderLayerManager::Create(
-      this, cbc, wr::AsPipelineId(mBrowserChild->GetLayersId()), error);
-  if (!lm || !aInitializeFunc(lm)) {
-    return false;
+  RefPtr<WebRenderBridgeChild> bridge = WebRenderBridgeChild::Create(
+      cbc, this, wr::AsPipelineId(mBrowserChild->GetLayersId()), error);
+  if (!bridge) {
+    return nullptr;
+  }
+
+  RefPtr<WebRenderLayerManager> lm =
+      WebRenderLayerManager::Create(this, bridge.forget(), error);
+  if (!lm) {
+    return nullptr;
   }
 
   // Force the old LM to self destruct, otherwise if the reference dangles we
@@ -548,8 +554,8 @@ bool PuppetWidget::CreateRemoteLayerManager(
   // it if we successfully create its successor because a partially initialized
   // layer manager is worse than a fully initialized but shutdown layer manager.
   DestroyLayerManager();
-  mWindowRenderer = std::move(lm);
-  return true;
+  mWindowRenderer = lm;
+  return lm;
 }
 
 nsresult PuppetWidget::RequestIMEToCommitComposition(bool aCancel) {
